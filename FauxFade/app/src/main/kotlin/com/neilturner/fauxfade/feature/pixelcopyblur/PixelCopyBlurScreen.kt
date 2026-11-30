@@ -87,6 +87,13 @@ fun PixelCopyBlurScreen(
 	val phase by viewModel.phase.collectAsStateWithLifecycle()
 	if (phase == Phase.PLAYING) {
 		PixelCopyBlurPlayer(viewModel = viewModel, modifier = modifier)
+	} else if (initialQuality != null) {
+		// Starting from the shared menu: both questions are already answered and startWith is in
+		// flight, so the picker must not come up in the meantime. Leaving it in meant a second
+		// copy of the menu flashed up for as long as the catalogue parse and the player build
+		// took, with a live Start button in it. Black and the loader instead, which is the state
+		// the other features show while their players are being built.
+		StartupLoader(loading = true, modifier = modifier.fillMaxSize())
 	} else {
 		PixelCopyBlurPicker(viewModel = viewModel, modifier = modifier)
 	}

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
+import androidx.core.graphics.scale
 
 /**
  * Takes a still without the effects pipeline at all: ask [MediaMetadataRetriever] for a frame,
@@ -144,7 +145,7 @@ internal class RetrieverFrameCapture {
 	private fun fitToDisplay(frame: Bitmap): Bitmap {
 		if (frame.width <= MAX_STILL_WIDTH) return frame
 		val height = (frame.height * (MAX_STILL_WIDTH.toFloat() / frame.width)).roundToInt().coerceAtLeast(1)
-		val scaled = Bitmap.createScaledBitmap(frame, MAX_STILL_WIDTH, height, true)
+		val scaled = frame.scale(MAX_STILL_WIDTH, height)
 		// Recycled rather than left to the collector. This allocation happens every segment, on a
 		// loop that runs unattended for hours, and waiting on a collection is how four or five of
 		// them end up in flight at once.

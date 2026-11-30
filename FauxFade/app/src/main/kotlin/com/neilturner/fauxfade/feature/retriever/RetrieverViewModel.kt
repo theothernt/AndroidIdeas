@@ -37,6 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 import kotlin.math.ceil
 import kotlin.time.TimeSource
+import androidx.core.graphics.scale
 
 /**
  * The metadata-retriever feature: no effects pipeline at all.
@@ -247,7 +248,7 @@ class RetrieverViewModel(
 		if (bitmap == null) return "none"
 		val w = 64
 		val h = 36
-		val small = Bitmap.createScaledBitmap(bitmap, w, h, true)
+		val small = bitmap.scale(w, h)
 		var r = 0L
 		var g = 0L
 		var b = 0L
