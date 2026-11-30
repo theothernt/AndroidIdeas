@@ -96,9 +96,11 @@ dependencies {
 	implementation(libs.androidx.media3.exoplayer)
 	implementation(libs.androidx.media3.exoplayer.hls)
 	implementation(libs.androidx.media3.effect)
+	implementation(libs.androidx.media3.inspector.frame)
 	implementation(libs.androidx.tv.foundation)
 	implementation(libs.androidx.tv.material)
 	implementation(libs.kotlinx.serialization.json)
+	implementation(libs.kotlinx.coroutines.guava)
 	debugImplementation(libs.androidx.compose.ui.tooling)
 	// Leak detection for the debug build only. It installs itself through a ContentProvider, so
 	// there is no initialisation call to wire up. The alpha's in-app leak list is an Activity, so

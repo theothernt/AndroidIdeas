@@ -30,6 +30,8 @@ import com.neilturner.fauxfade.core.player.StillCaptureMode
 import com.neilturner.fauxfade.core.theme.FauxFadeTheme
 import com.neilturner.fauxfade.feature.frameextractor.FrameExtractorScreen
 import com.neilturner.fauxfade.feature.frameextractor.FrameExtractorViewModel
+import com.neilturner.fauxfade.feature.frameextractoralt.FrameExtractorAltScreen
+import com.neilturner.fauxfade.feature.frameextractoralt.FrameExtractorAltViewModel
 import com.neilturner.fauxfade.feature.pixelcopy.PixelCopyScreen
 import com.neilturner.fauxfade.feature.pixelcopy.PixelCopyViewModel
 import com.neilturner.fauxfade.feature.pixelcopyblur.PixelCopyBlurScreen
@@ -89,6 +91,8 @@ private sealed interface Screen {
 	data object PixelCopyBlur : Screen
 
 	data object FrameExtractor : Screen
+
+	data object FrameExtractorAlt : Screen
 }
 
 private fun StillCaptureMode.screen(): Screen =
@@ -101,6 +105,7 @@ private fun StillCaptureMode.screen(): Screen =
 		StillCaptureMode.PIXEL_COPY -> Screen.PixelCopy
 		StillCaptureMode.PIXEL_COPY_BLUR -> Screen.PixelCopyBlur
 		StillCaptureMode.FRAME_EXTRACTOR -> Screen.FrameExtractor
+		StillCaptureMode.FRAME_EXTRACTOR_ALT -> Screen.FrameExtractorAlt
 	}
 
 @Composable
@@ -189,6 +194,15 @@ private fun FauxFadeApp() {
 				val application = LocalContext.current.applicationContext as Application
 				val viewModel: FrameExtractorViewModel = viewModel { FrameExtractorViewModel(application, quality) }
 				FrameExtractorScreen(viewModel = viewModel)
+			}
+		}
+
+		Screen.FrameExtractorAlt -> {
+			FeatureHost {
+				BackHandler(onBack = toStartup)
+				val application = LocalContext.current.applicationContext as Application
+				val viewModel: FrameExtractorAltViewModel = viewModel { FrameExtractorAltViewModel(application, quality) }
+				FrameExtractorAltScreen(viewModel = viewModel)
 			}
 		}
 	}

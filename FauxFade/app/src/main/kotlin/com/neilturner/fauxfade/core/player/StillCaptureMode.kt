@@ -62,4 +62,10 @@ enum class StillCaptureMode(
 		"FrameExtractor",
 		"Decodes the next clip's first frame out of the file, blurs it, and fades it in early.",
 	),
+
+	/** Media3 extractor with a Presentation effect: downscales, and tone-maps HDR to SDR. */
+	FRAME_EXTRACTOR_ALT(
+		"Frame Extractor Alt",
+		"Media3 extractor with a Presentation effect: downscales, and tone-maps HDR to SDR.",
+	),
 }
