@@ -43,7 +43,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -66,37 +65,24 @@ import kotlin.time.TimeSource
  * own. This one is small enough to hold in a single file: the picker is the same panel the startup
  * screen had, and the player half is one surface rather than two.
  *
- * That picker is for entering the feature directly. When [initialQuality] is supplied the shared
- * startup screen has already collected both the quality and the go-ahead, so the feature starts
- * with that quality instead of asking again - otherwise reaching here would take two presses of
- * Start while every other still mode takes one.
+ * The picker is for an entry that did not come through the shared menu. A menu entry builds this
+ * feature's view model with its quality already chosen and starts it from its own `init`, so the
+ * phase is [Phase.STARTING] on the very first frame composed here - the loader, not a second copy
+ * of the menu - and [Phase.PLAYING] once the player exists.
  */
 @OptIn(ExperimentalTvMaterial3Api::class, UnstableApi::class)
 @Composable
 fun PixelCopyScreen(
+	viewModel: PixelCopyViewModel,
 	modifier: Modifier = Modifier,
-	viewModel: PixelCopyViewModel = viewModel(),
-	initialQuality: Quality? = null,
 ) {
-	// The shared picker's Go button already answered both questions, so honour them here rather
-	// than re-asking. The view model's own guard makes a repeat harmless, and a direct entry
-	// (null) keeps the feature's picker and its explicit Start button.
-	LaunchedEffect(initialQuality) {
-		if (initialQuality != null) viewModel.startWith(initialQuality)
-	}
-
+	// Exhaustive over the phase rather than a chain of checks: the starting state is a state, not a
+	// consequence of what the caller happened to pass.
 	val phase by viewModel.phase.collectAsStateWithLifecycle()
-	if (phase == Phase.PLAYING) {
-		PixelCopyPlayer(viewModel = viewModel, modifier = modifier)
-	} else if (initialQuality != null) {
-		// Starting from the shared menu: both questions are already answered and startWith is in
-		// flight, so the picker must not come up in the meantime. Leaving it in meant a second
-		// copy of the menu flashed up for as long as the catalogue parse and the player build
-		// took, with a live Start button in it. Black and the loader instead, which is the state
-		// the other features show while their players are being built.
-		StartupLoader(loading = true, modifier = modifier.fillMaxSize())
-	} else {
-		PixelCopyPicker(viewModel = viewModel, modifier = modifier)
+	when (phase) {
+		Phase.PLAYING -> PixelCopyPlayer(viewModel = viewModel, modifier = modifier)
+		Phase.STARTING -> StartupLoader(loading = true, modifier = modifier.fillMaxSize())
+		Phase.PICKING, Phase.FAILED -> PixelCopyPicker(viewModel = viewModel, failed = phase == Phase.FAILED, modifier = modifier)
 	}
 }
 
@@ -110,6 +96,7 @@ fun PixelCopyScreen(
 @Composable
 private fun PixelCopyPicker(
 	viewModel: PixelCopyViewModel,
+	failed: Boolean,
 	modifier: Modifier = Modifier,
 ) {
 	val quality by viewModel.quality.collectAsStateWithLifecycle()
@@ -155,6 +142,13 @@ private fun PixelCopyPicker(
 				style = MaterialTheme.typography.headlineMedium,
 				color = MaterialTheme.colorScheme.onBackground,
 			)
+			if (failed) {
+				Text(
+					text = "No clips playable at ${quality.label}.",
+					style = MaterialTheme.typography.bodyMedium,
+					color = MaterialTheme.colorScheme.onBackground,
+				)
+			}
 
 			Button(onClick = { open = true }, modifier = Modifier.focusRequester(triggerFocus)) {
 				Text(quality.label, style = MaterialTheme.typography.titleMedium)

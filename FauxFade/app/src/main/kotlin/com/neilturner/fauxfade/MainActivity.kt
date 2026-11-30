@@ -1,5 +1,6 @@
 package com.neilturner.fauxfade
 
+import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -14,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.HasDefaultViewModelProviderFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -157,16 +159,22 @@ private fun FauxFadeApp() {
 		Screen.PixelCopy -> {
 			FeatureHost {
 				BackHandler(onBack = toStartup)
-				val viewModel: PixelCopyViewModel = viewModel()
-				PixelCopyScreen(viewModel = viewModel, initialQuality = quality)
+				// Built with the menu's choice rather than told about it afterwards: the view model
+				// starts from its own initialiser, so this screen's first frame is already the
+				// starting state and the feature's own picker never appears.
+				val application = LocalContext.current.applicationContext as Application
+				val viewModel: PixelCopyViewModel = viewModel { PixelCopyViewModel(application, quality) }
+				PixelCopyScreen(viewModel = viewModel)
 			}
 		}
 
 		Screen.PixelCopyBlur -> {
 			FeatureHost {
 				BackHandler(onBack = toStartup)
-				val viewModel: PixelCopyBlurViewModel = viewModel()
-				PixelCopyBlurScreen(viewModel = viewModel, initialQuality = quality)
+				// As above: seeded so the first frame is the starting state.
+				val application = LocalContext.current.applicationContext as Application
+				val viewModel: PixelCopyBlurViewModel = viewModel { PixelCopyBlurViewModel(application, quality) }
+				PixelCopyBlurScreen(viewModel = viewModel)
 			}
 		}
 	}

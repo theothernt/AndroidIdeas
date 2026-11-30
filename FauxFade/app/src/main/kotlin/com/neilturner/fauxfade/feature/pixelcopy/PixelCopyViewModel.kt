@@ -59,6 +59,12 @@ import kotlin.time.TimeSource
 @OptIn(UnstableApi::class)
 class PixelCopyViewModel(
 	application: Application,
+	/**
+	 * The quality the shared menu chose, or null when this feature is being entered directly and
+	 * its own picker should ask instead. It decides both what the run plays and which state the
+	 * screen opens in: a menu entry starts in [Phase.STARTING], a direct entry in [Phase.PICKING].
+	 */
+	private val startQuality: Quality? = null,
 ) : AndroidViewModel(application) {
 	/**
 	 * Built when playback begins rather than here.
@@ -70,11 +76,11 @@ class PixelCopyViewModel(
 	 */
 	private lateinit var player: ExoPlayer
 
-	private val _phase = MutableStateFlow(Phase.PICKING)
+	private val _phase = MutableStateFlow(if (startQuality == null) Phase.PICKING else Phase.STARTING)
 	val phase: StateFlow<Phase> = _phase.asStateFlow()
 
-	/** The quality on offer to play at. Defaults to 1080p SDR. */
-	private val _quality = MutableStateFlow(Quality.FHD_SDR)
+	/** The quality on offer to play at: the menu's choice, or 1080p SDR for a direct entry. */
+	private val _quality = MutableStateFlow(startQuality ?: Quality.FHD_SDR)
 	val quality: StateFlow<Quality> = _quality.asStateFlow()
 
 	/**
@@ -198,7 +204,11 @@ class PixelCopyViewModel(
 	 */
 	private var live = false
 
-	// Parse the catalogue, then run the countdown down to playback.
+	// Parse the catalogue, then start.
+	//
+	// A menu entry goes straight to [beginPlayback]: both questions are already answered, and
+	// leaving the start to something composed later would put the picker on screen for the frames
+	// until it ran. A direct entry runs the countdown down to playback on its own picker instead.
 	//
 	// The countdown is deliberately not waiting on the picker: the app is a screensaver, so the
 	// whole point is that it starts on its own. Changing the quality while it runs is fine - the
@@ -206,7 +216,7 @@ class PixelCopyViewModel(
 	init {
 		viewModelScope.launch {
 			assetsLoaded.complete(VideoCatalog.load(application))
-			startCountdown()
+			if (startQuality == null) startCountdown() else beginPlayback()
 		}
 	}
 
@@ -219,23 +229,15 @@ class PixelCopyViewModel(
 	}
 
 	/**
-	 * Takes the quality already picked on the shared startup screen and starts straight away.
+	 * Called from the picker's start button.
 	 *
-	 * Routing here from the shared picker means the user has made both decisions - quality and
-	 * go-ahead - before this screen appears, so asking for either again costs a second press of
-	 * Start. Reuse [select] so the choice is logged the same way on both paths; [skipCountdown]
-	 * then hands off to the same [beginPlayback] the button and the countdown use.
-	 */
-	fun startWith(quality: Quality) {
-		select(quality)
-		skipCountdown()
-	}
-
-	/**
-	 * Called from the startup button. Launches rather than doing the work inline because
-	 * [beginPlayback] has to wait for the catalogue, and an onClick is not a coroutine.
+	 * The phase moves here rather than inside [beginPlayback] for the frame it saves: the coroutine
+	 * does not run until the click has been handled, and [beginPlayback] does not reach its own
+	 * phase change until the catalogue has been awaited, so leaving both to it keeps the picker on
+	 * screen for as long as the parse takes.
 	 */
 	fun skipCountdown() {
+		_phase.value = Phase.STARTING
 		viewModelScope.launch { beginPlayback() }
 	}
 
@@ -257,8 +259,12 @@ class PixelCopyViewModel(
 	 * Locks the choice in: draws the ten clips, builds the player sized for them, and moves to the
 	 * playing phase.
 	 *
-	 * The phase flips last and is the only thing the composables key off, so the player and the
-	 * order are always in place before anything can ask for them.
+	 * [Phase.STARTING] is set before the first suspension rather than with the rest, so a caller
+	 * that has not set it already - the countdown, and an entry from the menu - still leaves the
+	 * picker on this frame rather than after the catalogue parse.
+	 *
+	 * [Phase.PLAYING] flips last and is what the playing half keys off, so the player and the order
+	 * are always in place before anything can ask for them.
 	 */
 	private suspend fun beginPlayback() {
 		// Reachable from two places at once - the button, and the countdown running out - which
@@ -266,13 +272,15 @@ class PixelCopyViewModel(
 		// on the main dispatcher, so a plain flag is enough to keep them apart.
 		if (starting || _phase.value == Phase.PLAYING) return
 		starting = true
+		_phase.value = Phase.STARTING
 		try {
 			val quality = _quality.value
 			order = VideoCatalog.pick(assetsLoaded.await(), quality)
 			if (order.isEmpty()) {
-				// Nothing to play. Staying on the picker is the least bad outcome - the alternative
-				// is a player screen that sits on a spinner forever.
-				Log.e(TAG, "startup: no clips available for $quality, staying on the picker")
+				// Nothing playable. The picker is the only recovery there is, so hand back to it
+				// rather than leaving a spinner up for good.
+				Log.e(TAG, "startup: no clips available for $quality, back to the picker")
+				_phase.value = Phase.FAILED
 				return
 			}
 			player = createPlayer(getApplication(), quality)
@@ -492,13 +500,25 @@ enum class StillPhase {
 	FADING,
 }
 
-/** Which half of this feature is up: its own picker, or its loop. */
+/**
+ * Which part of this feature is up: its own picker, a start in flight, or the loop.
+ *
+ * [STARTING] exists so the screen never has to guess what to draw. It is the state between a start
+ * being asked for and the player existing, and it is what a menu entry begins in - which is why the
+ * first frame of that entry is the loader rather than a second copy of the menu.
+ */
 enum class Phase {
-	/** The quality picker and the countdown. No player exists yet. */
+	/** The quality picker and the countdown, for an entry that did not come from the menu. */
 	PICKING,
+
+	/** A start is in flight: the catalogue is being picked over and the player built. */
+	STARTING,
 
 	/** The video loop. */
 	PLAYING,
+
+	/** A start found nothing playable at the chosen quality. The picker is the way back. */
+	FAILED,
 }
 
 @OptIn(UnstableApi::class)
