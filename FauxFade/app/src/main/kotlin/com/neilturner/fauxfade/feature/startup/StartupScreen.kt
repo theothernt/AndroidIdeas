@@ -5,6 +5,8 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -114,7 +116,7 @@ fun StartupScreen(
 				Box(
 					modifier =
 						Modifier
-							.widthIn(max = PANEL_WIDTH)
+							.widthIn(max = if (open == OpenPanel.CAPTURE) CAPTURE_PANEL_WIDTH else PANEL_WIDTH)
 							.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(CORNER))
 							.padding(horizontal = ROW_ROOM, vertical = PANEL_PADDING)
 							.focusGroup(),
@@ -137,17 +139,30 @@ fun StartupScreen(
 							}
 
 							OpenPanel.CAPTURE -> {
-								StillCaptureMode.entries.forEach { option ->
-									OptionRow(
-										selected = option == captureMode,
-										headline = option.label,
-										supporting = option.supporting,
-										focusRequester = captureFocus.getValue(option),
-										onClick = {
-											captureMode = option
-											open = null
-										},
-									)
+								// Two to a row rather than one column: eight methods in a single column is taller
+								// than a 1080p screen, and the last row was clipped off the bottom, out of the
+								// D-pad's reach.
+								Column(verticalArrangement = Arrangement.spacedBy(ROW_GAP)) {
+									StillCaptureMode.entries.chunked(2).forEach { pair ->
+										Row(horizontalArrangement = Arrangement.spacedBy(COLUMN_GAP)) {
+											pair.forEach { option ->
+												Box(Modifier.weight(1f)) {
+													OptionRow(
+														selected = option == captureMode,
+														headline = option.label,
+														supporting = option.supporting,
+														focusRequester = captureFocus.getValue(option),
+														onClick = {
+															captureMode = option
+															open = null
+														},
+													)
+												}
+											}
+											// Keeps the last row's single entry the same width as the ones above it.
+											if (pair.size == 1) Spacer(Modifier.weight(1f))
+										}
+									}
 								}
 							}
 
@@ -198,6 +213,11 @@ private fun OptionRow(
 
 private const val SCRIM_ALPHA = 0.65f
 private val PANEL_WIDTH = 520.dp
+
+/** Wider than the quality panel, because the eight capture methods sit two to a row. */
+private val CAPTURE_PANEL_WIDTH = 880.dp
+private val ROW_GAP = 6.dp
+private val COLUMN_GAP = 12.dp
 private val PANEL_PADDING = 8.dp
 private val ROW_ROOM = 18.dp
 private val GAP = 24.dp

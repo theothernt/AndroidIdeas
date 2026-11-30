@@ -24,10 +24,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
@@ -75,6 +77,9 @@ fun SlotPlayerSurface(
  * Sealing snaps to opaque because the still is a copy of the frame the outgoing video is already
  * paused on; dissolving ramps up because there the picture underneath is still playing. The fade
  * uses graphicsLayer so a frame of the animation invalidates only drawing.
+ *
+ * [blurRadius] is a Compose render-effect blur applied where the still is drawn, so it costs the
+ * GPU and the bitmap itself stays sharp. Zero is no blur.
  */
 @Composable
 fun StillOverlay(
@@ -82,6 +87,7 @@ fun StillOverlay(
 	stillPhase: StillPhase,
 	dissolveMs: Int,
 	fadeMs: Int = STILL_FADE_MS,
+	blurRadius: Dp = 0.dp,
 	modifier: Modifier = Modifier,
 ) {
 	val fade = remember { Animatable(0f) }
@@ -116,7 +122,7 @@ fun StillOverlay(
 	Image(
 		bitmap = remember(bitmap) { bitmap.asImageBitmap() },
 		contentDescription = null,
-		modifier = modifier.graphicsLayer { alpha = fade.value },
+		modifier = modifier.graphicsLayer { alpha = fade.value }.blur(blurRadius),
 		contentScale = ContentScale.Crop,
 	)
 }

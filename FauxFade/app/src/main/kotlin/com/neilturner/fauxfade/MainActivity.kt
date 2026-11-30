@@ -28,6 +28,8 @@ import androidx.tv.material3.Surface
 import com.neilturner.fauxfade.core.media.Quality
 import com.neilturner.fauxfade.core.player.StillCaptureMode
 import com.neilturner.fauxfade.core.theme.FauxFadeTheme
+import com.neilturner.fauxfade.feature.frameextractor.FrameExtractorScreen
+import com.neilturner.fauxfade.feature.frameextractor.FrameExtractorViewModel
 import com.neilturner.fauxfade.feature.pixelcopy.PixelCopyScreen
 import com.neilturner.fauxfade.feature.pixelcopy.PixelCopyViewModel
 import com.neilturner.fauxfade.feature.pixelcopyblur.PixelCopyBlurScreen
@@ -85,6 +87,8 @@ private sealed interface Screen {
 	data object PixelCopy : Screen
 
 	data object PixelCopyBlur : Screen
+
+	data object FrameExtractor : Screen
 }
 
 private fun StillCaptureMode.screen(): Screen =
@@ -96,6 +100,7 @@ private fun StillCaptureMode.screen(): Screen =
 		StillCaptureMode.PRELOADED_FRAME -> Screen.PreloadedFrame
 		StillCaptureMode.PIXEL_COPY -> Screen.PixelCopy
 		StillCaptureMode.PIXEL_COPY_BLUR -> Screen.PixelCopyBlur
+		StillCaptureMode.FRAME_EXTRACTOR -> Screen.FrameExtractor
 	}
 
 @Composable
@@ -175,6 +180,15 @@ private fun FauxFadeApp() {
 				val application = LocalContext.current.applicationContext as Application
 				val viewModel: PixelCopyBlurViewModel = viewModel { PixelCopyBlurViewModel(application, quality) }
 				PixelCopyBlurScreen(viewModel = viewModel)
+			}
+		}
+
+		Screen.FrameExtractor -> {
+			FeatureHost {
+				BackHandler(onBack = toStartup)
+				val application = LocalContext.current.applicationContext as Application
+				val viewModel: FrameExtractorViewModel = viewModel { FrameExtractorViewModel(application, quality) }
+				FrameExtractorScreen(viewModel = viewModel)
 			}
 		}
 	}

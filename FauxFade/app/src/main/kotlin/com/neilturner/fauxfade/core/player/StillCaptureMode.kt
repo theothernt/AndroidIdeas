@@ -56,4 +56,10 @@ enum class StillCaptureMode(
 		"Preloaded frame",
 		"Reads the next clip's first frame early, while this one keeps playing. 1080p only.",
 	),
+
+	/** Decodes the next clip's first frame out of the file, blurs it, and dissolves it in early. */
+	FRAME_EXTRACTOR(
+		"FrameExtractor",
+		"Decodes the next clip's first frame out of the file, blurs it, and fades it in early.",
+	),
 }
