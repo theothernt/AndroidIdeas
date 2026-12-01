@@ -17,16 +17,16 @@ import java.net.URLEncoder
 /** A calendar date at whatever precision MusicBrainz has; month and day default to 1. */
 data class ReleaseDate(val year: Int, val month: Int = 1, val day: Int = 1)
 
-/** What the catalogs know about the track: when it came out, and the genre Apple files it under. */
-data class SongFacts(val releaseDate: ReleaseDate? = null, val genre: String? = null)
+/** What the catalogs know about the track: when it came out, and Apple's cover for it. */
+data class SongFacts(val releaseDate: ReleaseDate? = null, val artworkUrl: String? = null)
 
 /**
- * Finds when a track was first released, and the genre Apple files it under.
+ * Finds when a track was first released, and a cover to use when the player sent none.
  *
  * Apple's catalog is asked first: its dates survive remasters and compilations ("Greatest Hits" still
  * carries the original year), which MusicBrainz's release data often misses. MusicBrainz is the
  * fallback when Apple has no match, and its recording/release-group dates are used the same way.
- * The genre rides along in the Apple response this already fetches, so it costs no extra request;
+ * The artwork rides along in the Apple response this already fetches, so it costs no extra request;
  * MusicBrainz is never asked for one.
  * Lookups are rate-limited, serialised and cached by artist/title/album; titles and artists are
  * cleaned with [TrackMatch] so a "- 2007 Remaster" suffix still matches the original.
@@ -36,6 +36,10 @@ object ReleaseDateRepository {
 	private const val BaseUrl = "https://musicbrainz.org/ws/2"
 	private const val ItunesUrl = "https://itunes.apple.com/search"
 	private const val UserAgent = "MusicFun/1.0 (Android)"
+
+	/** Apple's search rows carry a 100 px thumbnail; the same image is served at 600 px. */
+	private const val ArtworkThumbSize = "100x100bb"
+	private const val ArtworkArtSize = "600x600bb"
 	private const val MinIntervalMs = 1_100L
 	private const val TimeoutMs = 8_000
 	private const val RetryDelayMs = 1_500L
@@ -75,7 +79,7 @@ object ReleaseDateRepository {
 
 	private suspend fun fetchNetwork(artist: String, title: String, album: String): SongFacts {
 		val apple = itunesFacts(artist, title)
-		// MusicBrainz can only improve the date; it would need another request for a genre.
+		// MusicBrainz can only improve the date; it has no artwork to offer.
 		if (apple.releaseDate != null) return apple
 		return apple.copy(releaseDate = musicBrainzDate(artist, title, album))
 	}
@@ -85,8 +89,8 @@ object ReleaseDateRepository {
 	 * would report the reissue. Its search returns one row per album/single the track appears on, so
 	 * the earliest match is the song's first release; live versions and remixes are always later.
 	 *
-	 * The genre comes from that same row, so the fact describes the release the date came from; when
-	 * no row has a usable date, the first matched row's genre is still worth showing.
+	 * The cover comes from that same row, so it belongs to the release the date came from; when no
+	 * row has a usable date, the first matched row's cover is still worth falling back to.
 	 */
 	private suspend fun itunesFacts(artist: String, title: String): SongFacts {
 		awaitRateSlot()
@@ -99,22 +103,26 @@ object ReleaseDateRepository {
 
 		val wantedArtist = TrackMatch.normalize(TrackMatch.mainArtist(artist))
 		var earliest: ReleaseDate? = null
-		var earliestGenre: String? = null
-		var anyGenre: String? = null
+		var earliestArtwork: String? = null
+		var anyArtwork: String? = null
 		for (row in response.results) {
 			val rowArtist = TrackMatch.normalize(row.artistName)
 			if (!rowArtist.contains(wantedArtist)) continue
 			if (!titlesMatch(title, row.trackName)) continue
-			val genre = row.primaryGenreName.takeIf { it.isNotBlank() }
-			if (anyGenre == null) anyGenre = genre
+			val artwork = largeArtwork(row.artworkUrl100)
+			if (anyArtwork == null) anyArtwork = artwork
 			val date = parseDate(row.releaseDate?.take(10).orEmpty()) ?: continue
 			if (earliest == null || date.sortKey() < earliest.sortKey()) {
 				earliest = date
-				earliestGenre = genre
+				earliestArtwork = artwork
 			}
 		}
-		return SongFacts(earliest, earliestGenre ?: anyGenre)
+		return SongFacts(earliest, earliestArtwork ?: anyArtwork)
 	}
+
+	/** Turns Apple's thumbnail URL into the 600 px one; a URL without the size is used as it is. */
+	private fun largeArtwork(url: String?): String? =
+		url?.takeIf { it.isNotBlank() }?.replace(ArtworkThumbSize, ArtworkArtSize)
 
 	/** Apple spells the same song differently ("- Original Instrumental", "APT."), so be lenient. */
 	private fun titlesMatch(ours: String, theirs: String): Boolean {
@@ -273,8 +281,8 @@ private data class ItunesSong(
 	val trackName: String = "",
 	/** Missing on some rows; only the date part is used ("2019-11-29T08:00:00Z"). */
 	val releaseDate: String? = null,
-	/** Apple's own classification, e.g. "Electronic"; blank on a few rows. */
-	val primaryGenreName: String = "",
+	/** Apple's thumbnail URL, e.g. ".../100x100bb.jpg"; blank on a few rows. */
+	val artworkUrl100: String? = null,
 )
 
 @Serializable

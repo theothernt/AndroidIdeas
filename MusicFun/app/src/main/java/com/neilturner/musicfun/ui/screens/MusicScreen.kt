@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.net.Uri
 import android.util.Log
+import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -20,6 +21,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.StartOffsetType
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -41,11 +43,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +99,12 @@ import kotlin.math.roundToInt
 
 private const val FadeMs = 240
 
+/**
+ * How long the panel takes to glide one line. LazyListState's own animation is a spring that settles
+ * far too quickly to follow, so the move is tweened over this instead.
+ */
+private const val LyricGlideMs = 900
+
 /** Highlight each line this much before its timestamp, to cover the audio output latency. */
 private const val LyricsLeadMs = 1_000L
 
@@ -112,7 +120,7 @@ private const val NoteSwingMs = 450
 /** The second note starts this fraction into its swing, so the pair never mirrors exactly. */
 private const val NoteStagger = 0.25f
 private val ArtCorner = 5.dp
-private val ArtSize = 95.dp
+private val ArtSize = 142.5.dp
 
 /** One lyric slot. The synced panel is exactly three of these tall: previous, current, next. */
 private val LyricLineHeight = 96.dp
@@ -147,10 +155,14 @@ fun MusicScreen(
 		viewModel.refreshNotificationAccess()
 	}
 
+	// Facts only ever describe the settled track, never the one fading out.
+	val facts = release?.takeIf { it.trackKey == metadata?.trackKey }
+
 	MusicScreenContent(
 		metadata = metadata,
 		lyrics = lyrics,
-		releaseText = release?.takeIf { it.trackKey == metadata?.trackKey }?.text,
+		releaseText = facts?.text,
+		artworkFallbackUrl = facts?.artworkUrl,
 		positionMs = positionMs,
 		hasNotificationAccess = hasNotificationAccess,
 		onRequestNotificationAccess = onRequestNotificationAccess,
@@ -163,13 +175,15 @@ private fun MusicScreenContent(
 	metadata: MusicMetadata?,
 	lyrics: LyricsUi?,
 	releaseText: String? = null,
+	artworkFallbackUrl: String? = null,
 	positionMs: Long,
 	hasNotificationAccess: Boolean? = null,
 	onRequestNotificationAccess: () -> Unit = {},
 	modifier: Modifier = Modifier,
 ) {
 	val showPermissionRequest = hasNotificationAccess == false
-	val currentArtwork = metadata?.artwork ?: rememberUriBitmap(metadata?.artworkUri)
+	// Everything below (corner, backdrop, aurora palette) follows this one bitmap.
+	val currentArtwork = rememberArtwork(metadata, artworkFallbackUrl)
 
 	// Keep the last cover while the info fades out, so stopping doesn't snap the aurora back to
 	// the brand palette mid-fade.
@@ -222,8 +236,17 @@ private fun MusicScreenContent(
 		) { track ->
 			Box(modifier = Modifier.fillMaxSize()) {
 				if (track != null) {
+					// The settled track reuses the cover resolved above. An outgoing one resolves its
+					// own, which is already cached, so it keeps its art through the fade instead of
+					// taking on the next track's cover.
+					val artwork = if (track.trackKey == metadata?.trackKey) {
+						currentArtwork
+					} else {
+						rememberArtwork(track)
+					}
 					NowPlayingLayer(
 						metadata = track,
+						artwork = artwork,
 						lyrics = lyrics?.takeIf { it.trackKey == track.trackKey }?.state
 							?: LyricsUiState.None,
 						releaseText = releaseText,
@@ -487,33 +510,29 @@ private fun renderScrim(widthPx: Int, heightPx: Int): ImageBitmap {
 @Composable
 private fun NowPlayingLayer(
 	metadata: MusicMetadata,
+	artwork: Bitmap?,
 	lyrics: LyricsUiState,
 	releaseText: String? = null,
 	positionMs: Long,
 ) {
-	val uriBitmap = rememberUriBitmap(metadata.artworkUri)
-	val artwork = metadata.artwork ?: uriBitmap
 	val lyricsPositionMs = positionMs + LyricsLeadMs
 
 	Box(modifier = Modifier.fillMaxSize()) {
 		// Lyrics usually land a moment after the track, so they fade in on their own. Another
 		// Crossfade keeps the old lines on screen while they fade out.
 		Crossfade(
-			targetState = if (lyrics is LyricsUiState.Synced || lyrics is LyricsUiState.Plain) {
-				lyrics
-			} else {
-				null
-			},
+			// Only timed lines are shown; untimed ones never reach the panel at all.
+			targetState = (lyrics as? LyricsUiState.Synced)?.lines,
 			modifier = Modifier
 				.align(Alignment.CenterEnd)
 				.padding(end = 64.dp)
 				.size(width = 420.dp, height = 370.dp),
 			animationSpec = tween(durationMillis = FadeMs, easing = LinearEasing),
 			label = "lyrics",
-		) { panelLyrics ->
-			if (panelLyrics != null) {
-				LyricsPanel(
-					state = panelLyrics,
+		) { syncedLines ->
+			if (syncedLines != null) {
+				ScrollingLyrics(
+					lines = syncedLines,
 					positionMs = lyricsPositionMs,
 					modifier = Modifier.fillMaxSize(),
 				)
@@ -549,10 +568,8 @@ private fun NowPlayingLayer(
 					maxLines = 1,
 					overflow = TextOverflow.Ellipsis,
 				)
-				// Artist, then the album or single it came from: "Genesis - Invisible Touch".
-				val subtitle = listOfNotNull(metadata.artist, metadata.album)
-					.filter { it.isNotBlank() }
-					.joinToString(" - ")
+				// Artist only; the album name is deliberately left out of the block.
+				val subtitle = metadata.artist?.trim().orEmpty()
 				if (subtitle.isNotEmpty()) {
 					Text(
 						text = subtitle,
@@ -597,15 +614,59 @@ private fun AlbumArt(
 	}
 }
 
+/**
+ * Covers already downloaded and decoded, keyed by URI.
+ *
+ * One cover is asked for from several places — the corner, the blurred backdrop and the aurora
+ * palette above it, and the outgoing layer during a crossfade — so the decode is shared rather than
+ * repeated per caller. Bounded, because each entry is a whole bitmap.
+ */
+private object ArtworkCache {
+
+	private val bitmaps = LruCache<String, Bitmap>(MaxEntries)
+
+	fun get(uri: String): Bitmap? = bitmaps.get(uri)
+
+	fun put(uri: String, bitmap: Bitmap) {
+		bitmaps.put(uri, bitmap)
+	}
+
+	private const val MaxEntries = 6
+}
+
+/**
+ * The cover for [metadata]: the player's own pixels first, then the URI it sent, then the catalog art
+ * passed as [fallbackUrl]. Every caller resolves through here, so a cover is fetched once and each
+ * of those callers sees the same bitmap.
+ */
+@Composable
+private fun rememberArtwork(metadata: MusicMetadata?, fallbackUrl: String? = null): Bitmap? {
+	val pixels = metadata?.artwork
+	// Resolving a URI would only be thrown away when the player sent the pixels itself.
+	val uri = if (pixels != null) {
+		null
+	} else {
+		metadata?.artworkUri?.takeIf { it.isNotBlank() } ?: fallbackUrl
+	}
+	val decoded = rememberUriBitmap(uri)
+	return pixels ?: decoded
+}
+
 @Composable
 private fun rememberUriBitmap(uri: String?): Bitmap? {
 	val context = LocalContext.current
-	var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+	// A cached cover is there on the first frame, so returning to a track doesn't flash the gap.
+	var bitmap by remember(uri) {
+		mutableStateOf(uri?.takeIf { it.isNotBlank() }?.let(ArtworkCache::get))
+	}
 	LaunchedEffect(uri) {
-		bitmap = if (uri.isNullOrBlank()) {
+		val wanted = uri?.takeIf { it.isNotBlank() }
+		bitmap = if (wanted == null) {
 			null
 		} else {
-			withContext(Dispatchers.IO) { decodeArtUri(context, uri) }
+			ArtworkCache.get(wanted)
+				?: withContext(Dispatchers.IO) { decodeArtUri(context, wanted) }
+					?.also { ArtworkCache.put(wanted, it) }
 		}
 	}
 	return bitmap
@@ -634,29 +695,6 @@ private fun decodeArtUri(context: Context, uri: String, maxSize: Int = 512): Bit
 	}
 }
 
-@Composable
-private fun LyricsPanel(
-	state: LyricsUiState,
-	positionMs: Long,
-	modifier: Modifier = Modifier,
-) {
-	when (state) {
-		is LyricsUiState.Synced -> ScrollingLyrics(
-			lines = state.lines,
-			positionMs = positionMs,
-			modifier = modifier,
-		)
-
-		is LyricsUiState.Plain -> StaticLyrics(
-			text = state.text,
-			modifier = modifier,
-		)
-
-		// Nothing to show when LRCLIB has no lyrics for the track.
-		LyricsUiState.None -> Unit
-	}
-}
-
 /**
  * Karaoke view: the current line sits in the middle in white, the previous line above it and the
  * next one below, all at the same size. Every line change glides instead of jumping.
@@ -668,6 +706,8 @@ private fun ScrollingLyrics(
 	modifier: Modifier = Modifier,
 ) {
 	val listState = rememberLazyListState()
+	// Every slot is exactly LyricLineHeight tall, which is what makes a line change a known distance.
+	val lineHeightPx = with(LocalDensity.current) { LyricLineHeight.toPx() }
 	val exactIndex = remember(lines, positionMs) { lines.indexOfLast { it.timeMs <= positionMs } }
 	val currentIndex = exactIndex.coerceAtLeast(0)
 	val showBreak = remember(lines, positionMs) { inLongBreak(lines, exactIndex, positionMs) }
@@ -680,7 +720,7 @@ private fun ScrollingLyrics(
 		if (!positioned || abs(currentIndex - shownIndex) > 1) {
 			listState.scrollToItem(currentIndex)
 		} else {
-			listState.animateScrollToItem(currentIndex)
+			glideToOneLine(listState, currentIndex, lineHeightPx)
 		}
 		shownIndex = currentIndex
 		positioned = true
@@ -720,6 +760,41 @@ private fun ScrollingLyrics(
 					}
 				}
 			}
+		}
+	}
+}
+
+/**
+ * Glides the panel a single line up, over [LyricGlideMs] with an eased curve so it accelerates out
+ * of rest and settles into the next slot instead of snapping.
+ *
+ * The distance is measured from the live scroll position rather than assumed to be exactly one
+ * line: a later lyric can arrive mid-glide, and the leftover part of the old move would otherwise
+ * leave every following line off centre by the same amount.
+ */
+private suspend fun glideToOneLine(
+	listState: LazyListState,
+	targetIndex: Int,
+	lineHeightPx: Float,
+) {
+	if (lineHeightPx <= 0f) {
+		listState.scrollToItem(targetIndex)
+		return
+	}
+	val from = listState.firstVisibleItemIndex +
+		listState.firstVisibleItemScrollOffset / lineHeightPx
+	val delta = (targetIndex - from) * lineHeightPx
+	if (delta == 0f) return
+
+	listState.scroll {
+		var moved = 0f
+		animate(
+			initialValue = 0f,
+			targetValue = delta,
+			animationSpec = tween(durationMillis = LyricGlideMs, easing = FastOutSlowInEasing),
+		) { value, _ ->
+			scrollBy(value - moved)
+			moved = value
 		}
 	}
 }
@@ -785,29 +860,6 @@ private fun noteSwing(phase: Float): InfiniteRepeatableSpec<Float> = infiniteRep
 		offsetType = StartOffsetType.FastForward,
 	),
 )
-
-/** Plain (unsynced) lyrics: no auto-scroll, just readable text. */
-@Composable
-private fun StaticLyrics(text: String, modifier: Modifier = Modifier) {
-	Column(
-		modifier = modifier
-			.verticalScroll(rememberScrollState())
-			.padding(vertical = 24.dp),
-		horizontalAlignment = Alignment.CenterHorizontally,
-	) {
-		text.lines().forEach { line ->
-			Text(
-				text = line,
-				style = MaterialTheme.typography.bodyLarge,
-				color = Color.White.copy(alpha = 0.7f),
-				textAlign = TextAlign.Center,
-				modifier = Modifier
-					.fillMaxWidth()
-					.padding(vertical = 4.dp),
-			)
-		}
-	}
-}
 
 @Preview(showBackground = true, widthDp = 960, heightDp = 540)
 @Composable

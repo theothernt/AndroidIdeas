@@ -33,14 +33,20 @@ import java.util.TimeZone
 sealed interface LyricsUiState {
 	data object None : LyricsUiState
 	data class Synced(val lines: List<LrcLine>) : LyricsUiState
-	data class Plain(val text: String) : LyricsUiState
 }
 
 /** Lyrics and the track they belong to, so the UI never shows one track's lines with another. */
 data class LyricsUi(val trackKey: String, val state: LyricsUiState)
 
-/** "Released 40 years ago · Electronic" and the track it describes; text is null when not found. */
-data class ReleaseUi(val trackKey: String, val text: String?)
+/**
+ * "Released 40 years ago" and the track it describes, plus a cover to fall back on when the player
+ * sent none. Either field is null when the catalogs had nothing.
+ */
+data class ReleaseUi(
+	val trackKey: String,
+	val text: String?,
+	val artworkUrl: String? = null,
+)
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -124,8 +130,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 	private val lastRelease = MutableStateFlow<ReleaseUi?>(null)
 
 	/**
-	 * When the settled track was first released and what genre it is filed under. Same
-	 * one-lookup-per-track rule as the lyrics; the previous text stays on screen while the info
+	 * The settled track's release date, and the cover art to fall back on when the player sent none.
+	 * Same one-lookup-per-track rule as the lyrics; the previous text stays on screen while the info
 	 * fades out.
 	 */
 	@OptIn(ExperimentalCoroutinesApi::class)
@@ -134,20 +140,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 			if (metadata == null) {
 				lastRelease.value
 			} else {
-				ReleaseUi(metadata.trackKey, releaseText(metadata)).also { lastRelease.value = it }
+				releaseUi(metadata).also { lastRelease.value = it }
 			}
 		}
 		.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-	/** "Released 40 years ago · Electronic"; either half stands alone when the other is missing. */
-	private suspend fun releaseText(metadata: MusicMetadata): String? {
-		val facts = ReleaseDateRepository.fetch(metadata) ?: return null
-		val released = facts.releaseDate?.let(::relativeTime)?.let { "Released $it" }
-		val genre = facts.genre
-		return when {
-			released != null && genre != null -> "$released · $genre"
-			else -> released ?: genre
-		}
+	/** One catalog lookup for both the release line and the fallback art. */
+	private suspend fun releaseUi(metadata: MusicMetadata): ReleaseUi {
+		val facts = ReleaseDateRepository.fetch(metadata)
+		return ReleaseUi(
+			trackKey = metadata.trackKey,
+			text = facts?.releaseDate?.let(::relativeTime)?.let { "Released $it" },
+			artworkUrl = facts?.artworkUrl,
+		)
 	}
 
 	/**
@@ -186,8 +191,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 	private suspend fun resolveLyrics(metadata: MusicMetadata): LyricsUiState =
 		when (val result = LyricsRepository.fetch(metadata)) {
 			is LyricsResult.Synced -> LyricsUiState.Synced(result.lines)
-			is LyricsResult.Plain -> LyricsUiState.Plain(result.text)
-			// An instrumental has nothing to show, same as a miss.
+			// Untimed lyrics are hidden: with nothing to follow there is no panel to show, so they
+			// read the same as an instrumental, which has nothing to show either.
+			is LyricsResult.Plain,
 			LyricsResult.Instrumental,
 			LyricsResult.None -> LyricsUiState.None
 		}
