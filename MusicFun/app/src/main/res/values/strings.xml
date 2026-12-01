@@ -1,7 +1,0 @@
-<resources>
-    <string name="app_name">MusicFun</string>
-    <string name="request_notification_permission">Request notification permission</string>
-    <string name="album_art">Album art</string>
-    <string name="no_album_art">No art</string>
-    <string name="unknown_title">Unknown title</string>
-</resources>
