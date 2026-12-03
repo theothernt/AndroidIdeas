@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
+import coil3.size.Scale
 import coil3.size.Size
 import com.neilturner.visualmashup.data.ImageSource
 import com.neilturner.visualmashup.data.SourceImage
@@ -84,6 +85,14 @@ class EffectViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * The scale the screen decodes at: the parallax effect draws its sharp foreground with
+     * ContentScale.Fit, every other effect crops. Preloads have to match, because the scale is part
+     * of Coil's memory-cache key.
+     */
+    private fun displayScale(): Scale =
+        if (EffectSettings.effect.value == ImageEffect.PARALLAX_2_5D) Scale.FIT else Scale.FILL
+
     private fun preloadNext() {
         val app = getApplication<Application>()
         val metrics = app.resources.displayMetrics
@@ -94,6 +103,7 @@ class EffectViewModel(application: Application) : AndroidViewModel(application) 
                 ImageRequest.Builder(app)
                     .data(next.url)
                     .size(maxImageSize(metrics.widthPixels, metrics.heightPixels))
+                    .scale(displayScale())
                     .build(),
             )
         }
@@ -113,6 +123,7 @@ class EffectViewModel(application: Application) : AndroidViewModel(application) 
             ImageRequest.Builder(app)
                 .data(images[index].url)
                 .size(maxImageSize(metrics.widthPixels, metrics.heightPixels))
+                .scale(displayScale())
                 .build(),
         )
     }

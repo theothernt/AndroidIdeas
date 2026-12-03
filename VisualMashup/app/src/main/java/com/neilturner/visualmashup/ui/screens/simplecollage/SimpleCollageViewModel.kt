@@ -13,6 +13,7 @@ import com.neilturner.visualmashup.data.maxImageSize
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
+import coil3.size.Scale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -123,6 +124,8 @@ class SimpleCollageViewModel(application: Application) : AndroidViewModel(applic
             ImageRequest.Builder(app)
                 .data(image.url)
                 .size(maxImageSize(width, height))
+                // Must match the cell's Crop draw, or the preload is a memory-cache miss.
+                .scale(Scale.FILL)
                 .build()
         }
     }

@@ -33,6 +33,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Scale
 import coil3.size.Size
 import com.neilturner.visualmashup.data.CollageMetrics
 import com.neilturner.visualmashup.data.CollagePlacement
@@ -149,6 +150,8 @@ private fun FullBleedCollage(
                     model = ImageRequest.Builder(context)
                         .data(image.url)
                         .size(maxImageSize(cellWidthPx, cellHeightPx))
+                        // Drawn with ContentScale.Crop: fill the cell and crop at draw time.
+                        .scale(Scale.FILL)
                         .crossfade(true)
                         .build(),
                     contentDescription = "Collage image ${image.id}",

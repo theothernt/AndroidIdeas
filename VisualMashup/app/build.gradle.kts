@@ -19,6 +19,10 @@ android {
 		versionCode = 1
 		versionName = "1.0"
 
+		// Perf chip in the corner. Off for a real release; on here so the effect changes can be
+		// measured on a release build, which is not debuggable.
+		buildConfigField("boolean", "SHOW_PERF_OVERLAY", "true")
+
 	}
 
 	buildTypes {
@@ -35,6 +39,7 @@ android {
 	}
 	buildFeatures {
 		compose = true
+		buildConfig = true
 	}
 }
 

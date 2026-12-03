@@ -5,23 +5,35 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Scale
 import coil3.size.Size
 import com.neilturner.visualmashup.data.SourceImage
 import com.neilturner.visualmashup.data.maxImageSize
+
+/**
+ * Scale.FILL when the image is drawn cropped, so a portrait photo is decoded wide enough to fill
+ * its box instead of being decoded to fit inside it and then upscaled at draw time.
+ */
+private fun requestScale(contentScale: ContentScale): Scale =
+    if (contentScale == ContentScale.Crop) Scale.FILL else Scale.FIT
 
 /**
  * Renders [image] with the selected [effect].
@@ -89,6 +101,7 @@ private fun StaticImage(
         model = ImageRequest.Builder(context)
             .data(image.url)
             .size(maxImageSize(widthPx, heightPx))
+            .scale(requestScale(contentScale))
             .crossfade(false)
             .build(),
         contentDescription = "Effect image ${image.id}",
@@ -143,6 +156,7 @@ private fun KenBurnsImage(
         model = ImageRequest.Builder(context)
             .data(image.url)
             .size(maxImageSize(widthPx, heightPx))
+            .scale(requestScale(contentScale))
             .crossfade(false)
             .build(),
         contentDescription = "Effect image ${image.id}",
@@ -198,6 +212,7 @@ private fun GentleDriftImage(
         model = ImageRequest.Builder(context)
             .data(image.url)
                 .size(maxImageSize(widthPx, heightPx))
+                .scale(requestScale(contentScale))
                 .crossfade(false)
                 .build(),
         contentDescription = "Effect image ${image.id}",
@@ -212,6 +227,14 @@ private fun GentleDriftImage(
         },
     )
 }
+
+/**
+ * The backdrop is blurred at this size and scaled up. Both are 1/16th of a 1080p screen's pixels,
+ * so the blur renders over a few thousand pixels instead of the whole framebuffer.
+ */
+private val BACKDROP_WIDTH = 64.dp
+private val BACKDROP_HEIGHT = 36.dp
+private const val BACKDROP_BLUR_RADIUS = 8f
 
 /**
  * A first-pass 2.5D parallax: a blurred backdrop and the full image move at slightly different
@@ -245,24 +268,34 @@ private fun ParallaxImage(
     }
 
     Box(modifier) {
-        // Backdrop: blurred and moving slightly.
-        AsyncImage(
-            model = model,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val t = animation.value
-                    scaleX = 1.12f + 0.04f * t
-                    scaleY = 1.12f + 0.04f * t
-                    translationX = (0.02f - 0.04f * t) * size.width
-                    translationY = (0.01f - 0.02f * t) * size.height
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        renderEffect = BlurEffect(24f, 24f)
-                    }
-                },
-        )
+        // Backdrop: blurred and moving slightly. The render effect is applied to the small layer's
+        // own content, so the blur runs at 64x36dp and the result is scaled up afterwards. Blurring
+        // a full-screen layer every frame was the most expensive thing on this screen.
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            val upscale = maxOf(maxWidth / BACKDROP_WIDTH, maxHeight / BACKDROP_HEIGHT)
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(BACKDROP_WIDTH, BACKDROP_HEIGHT)
+                    .graphicsLayer {
+                        val t = animation.value
+                        scaleX = upscale * (1.12f + 0.04f * t)
+                        scaleY = upscale * (1.12f + 0.04f * t)
+                        // Translation is applied in parent pixels, so the upscale is undone here to
+                        // keep the parallax travel identical to the full-size version.
+                        translationX = (0.02f - 0.04f * t) * size.width * upscale
+                        translationY = (0.01f - 0.02f * t) * size.height * upscale
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            renderEffect = BlurEffect(BACKDROP_BLUR_RADIUS, BACKDROP_BLUR_RADIUS)
+                        }
+                    },
+            )
+        }
         // Foreground: the whole image, moving the other way.
         AsyncImage(
             model = model,

@@ -48,6 +48,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Scale
 import com.neilturner.visualmashup.data.CollageMetrics
 import com.neilturner.visualmashup.data.ImageSource
 import com.neilturner.visualmashup.data.ScrollingCollageLayout
@@ -221,6 +222,8 @@ private fun ScrollingGrid(
                         model = ImageRequest.Builder(context)
                             .data(image.url)
                             .size(maxImageSize(imageWidthPx, imageHeightPx))
+                            // Tiles are drawn with ContentScale.Crop.
+                            .scale(Scale.FILL)
                             .crossfade(true)
                             .build(),
                         contentDescription = "Collage image ${image.id}",

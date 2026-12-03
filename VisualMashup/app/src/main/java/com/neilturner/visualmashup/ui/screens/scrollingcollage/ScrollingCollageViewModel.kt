@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
+import coil3.size.Scale
 import com.neilturner.visualmashup.data.CollageMetrics
 import com.neilturner.visualmashup.data.ImageSource
 import com.neilturner.visualmashup.data.ScrollingCollageLayout
@@ -78,6 +79,8 @@ class ScrollingCollageViewModel(application: Application) : AndroidViewModel(app
                 ImageRequest.Builder(app)
                     .data(image.url)
                     .size(maxImageSize(imageWidthPx, imageHeightPx))
+                    // Must match the tile's Crop draw, or the warm-up is a memory-cache miss.
+                    .scale(Scale.FILL)
                     .build(),
             )
         }
