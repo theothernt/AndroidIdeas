@@ -175,10 +175,12 @@ class MainViewModel(
         ramMonitoringJob?.cancel()
         ramMonitoringJob =
             viewModelScope.launch {
-                _uiState.update { it.copy(ramInfo = ramMonitor.getCurrentRamUsage()) }
+                val initialRamInfo = ramMonitor.getCurrentRamUsage()
+                _uiState.update { it.copy(ramInfo = initialRamInfo) }
                 while (isActive) {
                     delay(RAM_UPDATE_INTERVAL)
-                    _uiState.update { it.copy(ramInfo = ramMonitor.getCurrentRamUsage()) }
+                    val ramInfo = ramMonitor.getCurrentRamUsage()
+                    _uiState.update { it.copy(ramInfo = ramInfo) }
                 }
             }
     }

@@ -143,6 +143,13 @@ fun RamUsageOverlay(
                         text = "Usage: ${ramInfo.usagePercentage}%",
                         color = if (ramInfo.usagePercentage > 80) Color.Red else Color.White
                     )
+                    // Hidden when the device reports no graphics memory for this process
+                    ramInfo.graphicsMB?.let { graphicsMB ->
+                        Text(
+                            text = "Graphics: ${graphicsMB}MB",
+                            color = Color.White
+                        )
+                    }
                     Text(
                         text = "Native: ${ramInfo.nativeHeapMB}MB",
                         color = Color.Gray
