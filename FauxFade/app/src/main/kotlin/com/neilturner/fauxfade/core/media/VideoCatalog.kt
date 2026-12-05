@@ -1,7 +1,6 @@
 package com.neilturner.fauxfade.core.media
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
 import com.neilturner.fauxfade.R
 import com.neilturner.fauxfade.TAG
@@ -102,27 +101,6 @@ object VideoCatalog {
 	): List<VideoItem> =
 		assets
 			.shuffled()
-			.mapNotNull { asset -> quality.urlFor(asset)?.let { VideoItem(asset.accessibilityLabel, reachable(it)) } }
+			.mapNotNull { asset -> quality.urlFor(asset)?.let { VideoItem(asset.accessibilityLabel, it) } }
 			.take(CLIPS_PER_RUN)
-
-	/**
-	 * Drops an unplayable https URL down to http, for Apple's asset host.
-	 *
-	 * The catalogue lists every clip as https, but sylvan.apple.com serves a certificate issued
-	 * by "Apple Server Authentication CA" - an internal CA that is not in the public trust
-	 * store. Connecting over TLS fails with "Trust anchor for certification path not found" on a
-	 * stock device, which leaves the player sitting at position 0 with nothing on screen and no
-	 * error to explain it. The plain http endpoint is still served, so that is what the clips
-	 * are fetched over, and network_security_config.xml permits cleartext for it.
-	 *
-	 * Scoped to the host rather than applied to every URL, so a catalogue entry from a source
-	 * with a properly trusted certificate is left on https.
-	 */
-	private fun reachable(url: String): String = if (Uri.parse(url).host == INSECURE_HOST) url.replaceFirst(HTTPS, HTTP) else url
 }
-
-/** The one host in the catalogue whose certificate does not validate. */
-private const val INSECURE_HOST = "sylvan.apple.com"
-
-private const val HTTPS = "https://"
-private const val HTTP = "http://"

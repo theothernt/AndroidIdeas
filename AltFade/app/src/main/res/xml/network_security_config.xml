@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+      The video clips are served by sylvan.apple.com over https. Its certificate is issued by
+      "Apple Server Authentication CA", an internal CA that is not in the public trust store, so
+      a stock device rejects the connection with "Trust anchor for certification path not found".
+      The intermediate is bundled in res/raw and added as a trust anchor for that host, which is
+      what lets the clips play over https.
+
+      Cleartext is off by default. The one remaining http resource - the transition image - is
+      scoped to its own host rather than opening cleartext up app-wide.
+    -->
+    <base-config cleartextTrafficPermitted="false" />
+
+    <domain-config>
+        <domain includeSubdomains="true">sylvan.apple.com</domain>
+        <trust-anchors>
+            <certificates src="@raw/apple_server_auth_ca" />
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">mynokiablog.com</domain>
+    </domain-config>
+</network-security-config>
