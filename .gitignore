@@ -21,10 +21,9 @@ samba.properties
 
 # Android Studio generated files and folders
 captures/
+.navigation/
 .externalNativeBuild/
 .cxx/
-*.aab
-*.apk
 output-metadata.json
 
 # Agents
