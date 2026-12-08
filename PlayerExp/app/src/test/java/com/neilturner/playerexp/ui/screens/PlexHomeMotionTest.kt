@@ -86,6 +86,46 @@ class PlexHomeMotionTest {
         assertTrue(spec.shelfAlpha(1, 0, travel = 0.5f, depart = 0.5f) in 0f..1f)
     }
 
+    @Test
+    fun `the default duration scale runs the transition 30 percent faster`() {
+        val scaled = PlexHomeMotionSpec()
+        assertEquals(213, scaled.rowTravelMillis)
+        assertEquals(112, scaled.departingMillis)
+        assertEquals(213, scaled.heroCrossfadeMillis)
+        assertEquals(523L, scaled.watermarkDelayMillis)
+        assertEquals(643, scaled.watermarkFadeMillis)
+    }
+
+    @Test
+    fun `a duration scale of one keeps the measured timing`() {
+        val measured = PlexHomeMotionSpec(durationScale = 1f)
+        assertEquals(304, measured.rowTravelMillis)
+        assertEquals(160, measured.departingMillis)
+        assertEquals(304, measured.heroCrossfadeMillis)
+        assertEquals(747L, measured.watermarkDelayMillis)
+        assertEquals(919, measured.watermarkFadeMillis)
+    }
+
+    @Test
+    fun `the duration scale keeps every part in proportion`() {
+        val scaled = PlexHomeMotionSpec(durationScale = 0.5f)
+        assertEquals(152, scaled.rowTravelMillis)
+        assertEquals(80, scaled.departingMillis)
+        assertEquals(152, scaled.heroCrossfadeMillis)
+        assertEquals(374L, scaled.watermarkDelayMillis)
+        assertEquals(460, scaled.watermarkFadeMillis)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `a zero duration scale is rejected`() {
+        PlexHomeMotionSpec(durationScale = 0f)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `an infinite duration scale is rejected`() {
+        PlexHomeMotionSpec(durationScale = Float.POSITIVE_INFINITY)
+    }
+
     private companion object {
         const val TOLERANCE = 0.001f
     }

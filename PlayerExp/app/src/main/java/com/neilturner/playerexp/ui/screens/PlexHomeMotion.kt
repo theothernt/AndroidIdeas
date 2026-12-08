@@ -5,6 +5,8 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * The row transition the Plex Android TV home screen runs when the D-pad moves down a row.
@@ -15,29 +17,53 @@ import androidx.compose.ui.unit.dp
  *    row's heading sat;
  *  - the departing row travels further and faster than that, and fades, rather than sitting over the
  *    hero or along the bottom edge for the length of the transition;
- *  - the hero's picture and its text crossfade to the newly focused item;
+ *  - the hero's text crossfades to the newly focused item;
  *  - a beat after the row has settled, a large translucent title fades in on the hero.
  *
  * The numbers come from a screen recording of the Plex app on a 1920x1080 Chromecast (density 320,
  * so 2 px per dp): the row pitch measured 472 px, the travel 304 ms, the gap between the two
  * headings widened from 472 px to 698 px while the departing row was still on screen, and the
  * watermark fade took 919 ms after a 747 ms pause.
+ *
+ * Those measured values are the base timings below. [durationScale] shortens all of them together,
+ * so the whole transition keeps its proportions when it is tuned.
  */
+const val DEFAULT_DURATION_SCALE = 0.7f
+
 @Immutable
 data class PlexHomeMotionSpec(
     /** Where the heading of the row holding focus sits, measured from the top of the screen. */
     val rowAnchor: Dp = ROW_ANCHOR,
     /** The distance between one row's heading and the next, and so how far a row travels. */
     val rowPitch: Dp = ROW_PITCH,
-    val rowTravelMillis: Int = ROW_TRAVEL_MILLIS,
     /** How much further than one pitch the departing row goes before it has faded out. */
     val departingExtraTravel: Dp = DEPARTING_EXTRA_TRAVEL,
+    /**
+     * How much of the measured timing the transition keeps. The one value to change to make the
+     * up/down move faster or slower: 0.7 is 30% faster, 1.0 is the measured Plex timing.
+     */
+    val durationScale: Float = DEFAULT_DURATION_SCALE
+) {
+    init {
+        require(durationScale.isFinite() && durationScale > 0f) {
+            "The duration scale must be finite and greater than zero."
+        }
+    }
+
+    /** The measured 304ms row travel, shortened by [durationScale]. */
+    val rowTravelMillis: Int = scaled(ROW_TRAVEL_MILLIS)
+
     /** Shorter than [rowTravelMillis]: the departing row is gone about half way through. */
-    val departingMillis: Int = DEPARTING_MILLIS,
-    val heroCrossfadeMillis: Int = HERO_CROSSFADE_MILLIS,
-    val watermarkDelayMillis: Long = WATERMARK_DELAY_MILLIS,
-    val watermarkFadeMillis: Int = WATERMARK_FADE_MILLIS
-)
+    val departingMillis: Int = scaled(DEPARTING_MILLIS)
+
+    val heroCrossfadeMillis: Int = scaled(HERO_CROSSFADE_MILLIS)
+
+    val watermarkDelayMillis: Long = (WATERMARK_DELAY_MILLIS * durationScale).roundToLong()
+
+    val watermarkFadeMillis: Int = scaled(WATERMARK_FADE_MILLIS)
+
+    private fun scaled(baseMillis: Int): Int = (baseMillis * durationScale).roundToInt()
+}
 
 /**
  * Where a shelf's heading sits, in dp below the top of the screen, part-way through a row change.
