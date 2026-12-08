@@ -16,6 +16,7 @@ import androidx.navigation3.ui.NavDisplay
 import androidx.tv.material3.Surface
 import com.neilturner.playerexp.ui.screens.HomeScreen
 import com.neilturner.playerexp.ui.screens.PlayerScreen
+import com.neilturner.playerexp.ui.screens.PlexHomeMotionScreen
 import com.neilturner.playerexp.ui.screens.PlexLibrariesScreen
 import com.neilturner.playerexp.ui.screens.PlexOnDeckScreen
 import com.neilturner.playerexp.ui.screens.PlexPlayerMockScreen
@@ -59,6 +60,12 @@ data object PlexLibrariesRoute : PlayerExpRoute
 data object PlexPlayerMockRoute : PlayerExpRoute
 
 /**
+ * The row transition the Plex home screen runs on a D-pad press down, rebuilt on live shelves.
+ */
+@Serializable
+data object PlexHomeMotionRoute : PlayerExpRoute
+
+/**
  * A TV show opened from an episode card on On Deck, showing its seasons and full episode list.
  * [initialEpisodeRatingKey] is the episode that was picked on the previous screen, so the show page
  * can land focus on it rather than always on the first episode.
@@ -100,6 +107,7 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToPlexPlayerMock = { backStack.add(PlexPlayerMockRoute) },
                                     onNavigateToPlexOnDeck = { backStack.add(PlexOnDeckRoute) },
                                     onNavigateToPlexLibraries = { backStack.add(PlexLibrariesRoute) },
+                                    onNavigateToPlexHomeMotion = { backStack.add(PlexHomeMotionRoute) },
                                     onNavigateToSettings = { backStack.add(PlexSettingsRoute) }
                                 )
                             }
@@ -144,6 +152,9 @@ class MainActivity : ComponentActivity() {
                             }
                             entry<PlexPlayerMockRoute> {
                                 PlexPlayerMockScreen(onBack = { backStack.removeLastOrNull() })
+                            }
+                            entry<PlexHomeMotionRoute> {
+                                PlexHomeMotionScreen()
                             }
                         }
                     )
