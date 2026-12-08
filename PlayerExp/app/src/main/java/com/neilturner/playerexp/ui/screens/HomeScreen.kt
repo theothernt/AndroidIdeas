@@ -49,11 +49,25 @@ fun HomeScreen(
     onNavigateToPlexPlayerMock: () -> Unit,
     onNavigateToPlexOnDeck: () -> Unit,
     onNavigateToPlexLibraries: () -> Unit,
+    onNavigateToPlexHomeMotion: () -> Unit,
     onNavigateToSettings: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: HomeViewModel = viewModel()
 ) {
-    val focusRequesters = remember { List(8) { FocusRequester() } }
+    // The menu reads better as a pair of columns, with the same spacing between and within rows.
+    // Declared up here rather than where it is drawn, because the focus requesters are sized from it.
+    val menuItems = listOf(
+        "Play MP4, MKV, etc" to { onNavigateToPlayer("progressive") },
+        "Play HLS Stream" to { onNavigateToPlayer("hls") },
+        "Play ASS subtitles" to { onNavigateToPlayer("ass") },
+        stringResource(R.string.plex_player_button) to { onNavigateToPlexPlayer() },
+        stringResource(R.string.plex_player_mock_button) to { onNavigateToPlexPlayerMock() },
+        stringResource(R.string.plex_on_deck_button) to { onNavigateToPlexOnDeck() },
+        stringResource(R.string.plex_libraries_button) to { onNavigateToPlexLibraries() },
+        stringResource(R.string.plex_home_motion_button) to { onNavigateToPlexHomeMotion() },
+        stringResource(R.string.settings) to { onNavigateToSettings() }
+    )
+    val focusRequesters = remember(menuItems.size) { List(menuItems.size) { FocusRequester() } }
     var hasRequestedInitialFocus by rememberSaveable { mutableStateOf(false) }
     var lastFocusedIndex by rememberSaveable { mutableStateOf(0) }
 
@@ -103,18 +117,6 @@ fun HomeScreen(
             )
             Spacer(modifier = Modifier.height(36.dp))
 
-            // The menu reads better as a pair of columns: three rows of two, centred as a block,
-            // with the same spacing between and within rows.
-            val menuItems = listOf(
-                "Play MP4, MKV, etc" to { onNavigateToPlayer("progressive") },
-                "Play HLS Stream" to { onNavigateToPlayer("hls") },
-                "Play ASS subtitles" to { onNavigateToPlayer("ass") },
-                stringResource(R.string.plex_player_button) to { onNavigateToPlexPlayer() },
-                stringResource(R.string.plex_player_mock_button) to { onNavigateToPlexPlayerMock() },
-                stringResource(R.string.plex_on_deck_button) to { onNavigateToPlexOnDeck() },
-                stringResource(R.string.plex_libraries_button) to { onNavigateToPlexLibraries() },
-                stringResource(R.string.settings) to { onNavigateToSettings() }
-            )
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -162,7 +164,7 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        // A row with one item in it — the last one, because there are seven of
+                        // A row with one item in it — the last one, because there are nine of
                         // them — keeps the width of a full row. The item then stands exactly
                         // where the item above it in the first column stands, rather than in
                         // the middle of the screen.

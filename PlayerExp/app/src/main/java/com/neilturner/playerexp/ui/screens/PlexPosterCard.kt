@@ -327,8 +327,13 @@ const val POSTER_ASPECT_RATIO = 2f / 3f
 val SCREEN_HORIZONTAL_PADDING = 48.dp
 val ROW_ITEM_SPACING = 16.dp
 
-/** Room for the focused card to grow past its laid-out height without being clipped. */
-val FOCUSED_POSTER_OVERHANG = 20.dp
+/**
+ * Room for the focused card to grow past its laid-out height. The growth is 6% of a card that is
+ * about a third of the screen tall, so a little over 5dp of it falls above the row: this is headroom
+ * for that, not a gap to the heading above. Any more and the heading floats away from the row, and
+ * the two stop reading as one shelf.
+ */
+val FOCUSED_POSTER_OVERHANG = 8.dp
 
 /**
  * Where the focused card stops when the row scrolls it. The row's own 48.dp content padding only
@@ -385,7 +390,7 @@ const val PRESS_DOWN_MILLIS = 90
 val FOCUS_BORDER_WIDTH = 3.dp
 val CARD_BORDER_COLOR = Color.White.copy(alpha = 0.5f)
 
-/** TEMPORARY: reads a debug property off the device so the glow can be tuned without a rebuild. */
+/** TEMPORARY: reads a debug property off the device so motion can be tuned without a rebuild. */
 private fun debugFloatProperty(name: String, fallback: Float): Float =
     runCatching {
         ProcessBuilder("getprop", name)
