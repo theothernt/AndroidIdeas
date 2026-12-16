@@ -2,6 +2,7 @@ package com.neilturner.playerexp.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -27,10 +28,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,6 +48,7 @@ import com.neilturner.playerexp.data.plex.displayTitle
 import com.neilturner.playerexp.ui.viewmodels.PlexOnDeckShelves
 import com.neilturner.playerexp.ui.viewmodels.PlexOnDeckUiState
 import com.neilturner.playerexp.ui.viewmodels.PlexOnDeckViewModel
+import coil3.compose.AsyncImage
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -51,10 +57,10 @@ import kotlinx.coroutines.launch
  * The Plex home screen's row transition, rebuilt on this app's own shelves.
  *
  * It exists to study the motion rather than to be a home screen: pressing a card does nothing, and
- * the hero is the focused item's title over a flat backdrop while the poster crossfade is off for
- * tuning, because the On Deck shelves do not carry Plex's wide artwork. Everything that moves, and
- * when, is the point — see [PlexHomeMotionSpec] for what was measured and where the numbers came
- * from.
+ * the hero shows the focused item's poster after the D-pad has been still for 400 ms, and stays
+ * flat while the focus moves, because the On Deck shelves do not carry Plex's wide artwork.
+ * Everything that moves, and when, is the point — see [PlexHomeMotionSpec] for what was measured
+ * and where the numbers came from.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -116,6 +122,9 @@ private fun MotionHome(
     var focusedItem by remember { mutableStateOf<MotionItem?>(null) }
     var currentHero by remember { mutableStateOf<MotionItem?>(null) }
     var previousHero by remember { mutableStateOf<MotionItem?>(null) }
+    var heroArt by remember { mutableStateOf<MotionItem?>(null) }
+    val heroArtAlpha = remember { Animatable(0f) }
+    val heroArtSize = rememberHeroArtSize()
 
     // The slots and animations a row reads while drawing. They live in stable objects so a focus
     // move changes what the rows draw without recomposing the rows or the cards inside them.
@@ -163,8 +172,18 @@ private fun MotionHome(
         }
     }
 
+    // The hero poster follows focus only after it has been still for 400 ms. Hide it as soon as
+    // the focus moves, then wait the full 400 ms even when the focus returns to the same item.
+    LaunchedEffect(focusedItem?.ratingKey) {
+        val item = focusedItem ?: return@LaunchedEffect
+        heroArtAlpha.snapTo(0f)
+        delay(HERO_ART_DELAY_MILLIS)
+        heroArt = item
+        heroArtAlpha.animateTo(1f, tween(HERO_ART_FADE_MILLIS))
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        HeroBackdrop()
+        HeroBackdrop(heroArt, heroArtSize, { heroArtAlpha.value })
         HeroWatermark(currentHero, motion.watermark, spec)
         HeroText(previousHero, currentHero, motion.heroFade)
 
@@ -252,20 +271,61 @@ private fun MotionShelfRow(
 }
 
 /**
- * The flat backdrop behind everything. Plex crossfades the focused item's picture here; this screen
- * keeps it flat for tuning, because the poster crossfade flickers on a row change and makes the
- * motion harder to read.
- *
- * One fill, with no scrims: the two full-screen gradients this used to draw were replayed on every
- * frame of the transition, and they made up most of the frame's fill cost.
+ * The hero poster, over the flat surface. Plex crossfades the focused item's picture here; this
+ * screen shows the poster only after the focus has been still for 400 ms, so a fast D-pad move does
+ * not flicker through every poster. One solid scrim keeps the text readable without the two
+ * full-screen gradients this used to draw on every frame.
  */
 @Composable
-private fun HeroBackdrop() {
+private fun HeroBackdrop(
+    item: MotionItem?,
+    heroArtSize: IntSize,
+    artAlpha: () -> Float
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-    )
+    ) {
+        if (item != null) {
+            var artLoaded by remember(item.thumb) { mutableStateOf(false) }
+            val loadAlpha = animateFloatAsState(
+                targetValue = if (artLoaded) 1f else 0f,
+                animationSpec = tween(HERO_ART_LOAD_FADE_MILLIS),
+                label = "heroArtLoad"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = artAlpha() * loadAlpha.value }
+            ) {
+                AsyncImage(
+                    model = rememberPosterRequest(item.thumb, heroArtSize),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onSuccess = { artLoaded = true }
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(HERO_ART_SCRIM)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberHeroArtSize(): IntSize {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    return remember(configuration.screenWidthDp, configuration.screenHeightDp, density) {
+        IntSize(
+            with(density) { configuration.screenWidthDp.dp.roundToPx() },
+            with(density) { configuration.screenHeightDp.dp.roundToPx() }
+        )
+    }
 }
 
 /**
@@ -473,4 +533,11 @@ private const val HERO_SUBTITLE_ALPHA = 0.75f
 private val HERO_WATERMARK_PADDING = PaddingValues(end = 64.dp)
 private val HERO_WATERMARK_FONT_SIZE = 64.sp
 private val HERO_WATERMARK_MAX_WIDTH = 640.dp
+/** How long the D-pad must be still before the hero poster appears. */
+private const val HERO_ART_DELAY_MILLIS = 400L
+private const val HERO_ART_FADE_MILLIS = 250
+private const val HERO_ART_LOAD_FADE_MILLIS = 200
+/** Dark enough for the white text, light enough to see the poster. */
+private const val HERO_ART_SCRIM_ALPHA = 0.55f
+private val HERO_ART_SCRIM = Color.Black.copy(alpha = HERO_ART_SCRIM_ALPHA)
 private const val HERO_WATERMARK_ALPHA = 0.1f
