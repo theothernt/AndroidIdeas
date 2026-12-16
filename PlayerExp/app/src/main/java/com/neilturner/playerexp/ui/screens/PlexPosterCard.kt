@@ -54,7 +54,9 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.transformations
 import coil3.size.Size as CoilSize
+import coil3.transform.Transformation
 import com.neilturner.playerexp.ui.modifiers.rememberLeftEdgeSpec
 import kotlin.math.roundToInt
 
@@ -297,14 +299,22 @@ fun PlexPosterCard(
  * than the card. [com.neilturner.playerexp.data.plex.PlexImageUrl] asks for a resized copy and states
  * the size the card is drawn at, so what arrives over the network and what Coil decodes are the same
  * dimensions.
+ *
+ * [transformation] is for a caller that draws the picture far larger than it is: the hero's backdrop
+ * blurs it, because a small poster stretched across the whole screen reads as a blocky mess.
  */
 @Composable
-fun rememberPosterRequest(url: String, posterSize: IntSize): ImageRequest {
+fun rememberPosterRequest(
+    url: String,
+    posterSize: IntSize,
+    transformation: Transformation? = null
+): ImageRequest {
     val context = LocalContext.current
-    return remember(url, posterSize) {
+    return remember(url, posterSize, transformation) {
         ImageRequest.Builder(context)
             .data(url)
             .size(CoilSize(posterSize.width, posterSize.height))
+            .apply { transformation?.let { transformations(it) } }
             .build()
     }
 }

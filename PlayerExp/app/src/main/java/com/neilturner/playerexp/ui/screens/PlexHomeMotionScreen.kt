@@ -8,12 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -32,12 +29,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -160,16 +154,9 @@ private fun MotionHome(
         val item = focusedItem ?: return@LaunchedEffect
         if (item.ratingKey == currentHero?.ratingKey) return@LaunchedEffect
         motion.heroFade.snapTo(0f)
-        motion.watermark.snapTo(0f)
         previousHero = currentHero
         currentHero = item
-        coroutineScope {
-            launch { motion.heroFade.animateTo(1f, tween(spec.heroCrossfadeMillis)) }
-            launch {
-                delay(spec.watermarkDelayMillis)
-                motion.watermark.animateTo(1f, tween(spec.watermarkFadeMillis))
-            }
-        }
+        motion.heroFade.animateTo(1f, tween(spec.heroCrossfadeMillis))
     }
 
     // The hero poster follows focus only after it has been still for 400 ms. Hide it as soon as
@@ -184,7 +171,6 @@ private fun MotionHome(
 
     Box(modifier = Modifier.fillMaxSize()) {
         HeroBackdrop(heroArt, heroArtSize, { heroArtAlpha.value })
-        HeroWatermark(currentHero, motion.watermark, spec)
         HeroText(previousHero, currentHero, motion.heroFade)
 
         shelves.forEachIndexed { shelfIndex, shelf ->
@@ -275,6 +261,10 @@ private fun MotionShelfRow(
  * screen shows the poster only after the focus has been still for 400 ms, so a fast D-pad move does
  * not flicker through every poster. One solid scrim keeps the text readable without the two
  * full-screen gradients this used to draw on every frame.
+ *
+ * The poster is blurred as it is decoded ([HeroArtBlur]): the shelves carry no wide artwork, so a
+ * picture a few hundred pixels wide is all there is to fill the screen with, and drawn sharp it is a
+ * blocky mess.
  */
 @Composable
 private fun HeroBackdrop(
@@ -300,7 +290,7 @@ private fun HeroBackdrop(
                     .graphicsLayer { alpha = artAlpha() * loadAlpha.value }
             ) {
                 AsyncImage(
-                    model = rememberPosterRequest(item.thumb, heroArtSize),
+                    model = rememberPosterRequest(item.thumb, heroArtSize, HeroArtBlur),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -329,10 +319,12 @@ private fun rememberHeroArtSize(): IntSize {
 }
 
 /**
- * The title and the line under it, crossfading from the item that was focused to the one that is.
+ * The title, crossfading from the item that was focused to the one that is.
  *
- * The old pair used to slide up as it left, which put it behind the departing row and read as text
- * coming up from underneath the cards. It stays where it is now and only fades.
+ * It used to carry the shelf's heading under it, which read as the row's name appearing twice once
+ * the shelf's own heading drew in below. It used to slide up as it left, too, which put it behind
+ * the departing row and read as text coming up from underneath the cards. It stays where it is now
+ * and only fades.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -375,52 +367,6 @@ private fun HeroLines(item: MotionItem) {
         maxLines = 2,
         overflow = TextOverflow.Ellipsis
     )
-    Spacer(modifier = Modifier.height(HERO_TEXT_GAP))
-    Text(
-        text = item.subtitle,
-        style = MaterialTheme.typography.titleMedium,
-        color = Color.White.copy(alpha = HERO_SUBTITLE_ALPHA)
-    )
-}
-
-/**
- * The oversized translucent title on the right of the hero. Plex draws the item's logo there; this
- * draws its name, because the shelves carry no logo. What is reproduced is the beat it arrives on:
- * a pause after the row has settled, then a slow fade.
- *
- * Held to the band above the focused row, and drawn under the rows, so it can never sit across a
- * card the way the screen's own title would if it were laid over them.
- */
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun HeroWatermark(
-    item: MotionItem?,
-    watermark: Animatable<Float, AnimationVector1D>,
-    spec: PlexHomeMotionSpec
-) {
-    if (item == null) return
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(spec.rowAnchor)
-            .padding(HERO_WATERMARK_PADDING),
-        contentAlignment = Alignment.CenterEnd
-    ) {
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.displayLarge.copy(
-                fontSize = HERO_WATERMARK_FONT_SIZE,
-                fontWeight = FontWeight.Black
-            ),
-            color = Color.White.copy(alpha = HERO_WATERMARK_ALPHA),
-            textAlign = TextAlign.End,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .widthIn(max = HERO_WATERMARK_MAX_WIDTH)
-                .graphicsLayer { alpha = watermark.value }
-        )
-    }
 }
 
 /**
@@ -437,16 +383,15 @@ private class MotionPlacement {
 }
 
 /**
- * The four animations of the transition: the rows' travel, the departing row's fade, the hero
- * crossfade and the watermark. Each snaps to zero and runs again rather than retargeting, so two
- * quick presses play the transition twice instead of blending one into the next.
+ * The three animations of the transition: the rows' travel, the departing row's fade and the hero
+ * crossfade. Each snaps to zero and runs again rather than retargeting, so two quick presses play
+ * the transition twice instead of blending one into the next.
  */
 @Stable
 private class MotionAnimation {
     val travel = Animatable(1f)
     val depart = Animatable(1f)
     val heroFade = Animatable(1f)
-    val watermark = Animatable(0f)
 }
 
 @Immutable
@@ -459,7 +404,6 @@ private data class MotionShelf(
 private data class MotionItem(
     val ratingKey: String,
     val title: String,
-    val subtitle: String,
     val thumb: String,
     /** Null for a shelf with nothing to resume, which draws no bar. */
     val progressFraction: Float?
@@ -478,7 +422,6 @@ private fun PlexOnDeckShelves.toMotionShelves(
                     MotionItem(
                         ratingKey = it.ratingKey,
                         title = it.displayTitle,
-                        subtitle = continueWatchingHeading,
                         thumb = it.thumb,
                         progressFraction = it.progressFraction
                     )
@@ -494,7 +437,6 @@ private fun PlexOnDeckShelves.toMotionShelves(
                     MotionItem(
                         ratingKey = it.ratingKey,
                         title = it.showTitle ?: it.title.orEmpty(),
-                        subtitle = latestEpisodesHeading,
                         thumb = it.thumb,
                         progressFraction = null
                     )
@@ -510,7 +452,6 @@ private fun PlexOnDeckShelves.toMotionShelves(
                     MotionItem(
                         ratingKey = it.ratingKey,
                         title = it.title.orEmpty(),
-                        subtitle = latestMoviesHeading,
                         thumb = it.thumb,
                         progressFraction = null
                     )
@@ -527,17 +468,11 @@ private val HERO_TEXT_PADDING = PaddingValues(
     end = SCREEN_HORIZONTAL_PADDING,
     top = 72.dp
 )
-private val HERO_TEXT_GAP = 8.dp
-private const val HERO_SUBTITLE_ALPHA = 0.75f
 
-private val HERO_WATERMARK_PADDING = PaddingValues(end = 64.dp)
-private val HERO_WATERMARK_FONT_SIZE = 64.sp
-private val HERO_WATERMARK_MAX_WIDTH = 640.dp
 /** How long the D-pad must be still before the hero poster appears. */
 private const val HERO_ART_DELAY_MILLIS = 400L
-private const val HERO_ART_FADE_MILLIS = 250
+private const val HERO_ART_FADE_MILLIS = 600
 private const val HERO_ART_LOAD_FADE_MILLIS = 200
 /** Dark enough for the white text, light enough to see the poster. */
 private const val HERO_ART_SCRIM_ALPHA = 0.55f
 private val HERO_ART_SCRIM = Color.Black.copy(alpha = HERO_ART_SCRIM_ALPHA)
-private const val HERO_WATERMARK_ALPHA = 0.1f
