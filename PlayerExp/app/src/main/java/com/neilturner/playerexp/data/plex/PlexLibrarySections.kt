@@ -22,7 +22,9 @@ data class PlexLibraryItem(
     /** The show's rating key for an episode card, so the episode can open its show page. Null for movies. */
     val showRatingKey: String? = null,
     /** The show's title for an episode card, used as the navigation title when the card plays it. */
-    val showTitle: String? = null
+    val showTitle: String? = null,
+    /** Hero text and artwork, filled only when the caller asked for hero image sizes. */
+    val hero: PlexHeroInfo? = null
 )
 
 /** A library and its contents, as the screen needs it. */

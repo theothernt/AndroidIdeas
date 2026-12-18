@@ -194,6 +194,32 @@ class PlexShowTest {
         assertEquals("http://resized.png", clearLogoImagePath(chosenClearLogo(keyless)))
     }
 
+    @Test
+    fun `selected-only clear logo leaves an unselected alternative unchosen`() {
+        // Plex's home hero shows a logo only when the server marks one selected; an item whose
+        // clear logos are all alternatives keeps its plain text title instead.
+        val noneSelected = listOf(
+            PlexClearLogoPhoto(key = "http://one.png", selected = false),
+            PlexClearLogoPhoto(key = "http://two.png", selected = null)
+        )
+        val selected = listOf(
+            PlexClearLogoPhoto(key = "http://one.png", selected = false),
+            PlexClearLogoPhoto(key = "http://two.png", selected = true)
+        )
+
+        assertEquals(null, chosenClearLogo(noneSelected, selectedOnly = true))
+        assertEquals("http://two.png", clearLogoImagePath(chosenClearLogo(selected, selectedOnly = true)))
+    }
+
+    @Test
+    fun `content rating drops a country prefix for the hero badge`() {
+        assertEquals("15A", plexContentRatingLabel("ie/15A"))
+        assertEquals("18", plexContentRatingLabel("ie/18"))
+        assertEquals("TV-MA", plexContentRatingLabel("TV-MA"))
+        assertEquals(null, plexContentRatingLabel("  "))
+        assertEquals(null, plexContentRatingLabel(null))
+    }
+
     private fun ep(
         ratingKey: String,
         season: Int? = 1,

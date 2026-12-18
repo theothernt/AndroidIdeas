@@ -14,6 +14,7 @@ import com.neilturner.playerexp.R
 import com.neilturner.playerexp.data.plex.OnDeckItem
 import com.neilturner.playerexp.data.plex.PlexAccountStore
 import com.neilturner.playerexp.data.plex.PlexApi
+import com.neilturner.playerexp.data.plex.PlexHeroImageSizes
 import com.neilturner.playerexp.data.plex.PLEX_ITEM_TYPE_EPISODE
 import com.neilturner.playerexp.data.plex.PLEX_ITEM_TYPE_MOVIE
 import com.neilturner.playerexp.data.plex.PlexLibraryChanges
@@ -107,6 +108,26 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
     val uiState: StateFlow<PlexOnDeckUiState> = _uiState.asStateFlow()
 
     private var requestedPosterSize: IntSize? = null
+    private var requestedHeroImages: PlexHeroImageSizes? = null
+
+    /**
+     * Clear logos fetched on demand for the home hero, keyed by the item that carries each one.
+     * Plex list responses rarely include them, so the hero asks when an item first takes focus;
+     * the result stays here so focus returning to it is instant. A null value is the server's
+     * answer that the item has no selected logo, kept so the item is not asked for again.
+     */
+    private val _heroLogos = MutableStateFlow<Map<String, String?>>(emptyMap())
+    val heroLogos: StateFlow<Map<String, String?>> = _heroLogos.asStateFlow()
+    private val requestedHeroLogoKeys = mutableSetOf<String>()
+
+    /**
+     * Full cast lists fetched on demand for episodes whose shelf listing stopped at three names,
+     * keyed by the episode's rating key. Plex's own home hubs give an episode its whole cast and
+     * the hero shows the first four names, so the fourth comes from here.
+     */
+    private val _heroCasts = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val heroCasts: StateFlow<Map<String, List<String>>> = _heroCasts.asStateFlow()
+    private val requestedHeroCastKeys = mutableSetOf<String>()
 
     /**
      * Where the focus was when the screen was last on, per shelf, so coming back from a show page
@@ -209,9 +230,19 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
      * until the copy happened to age out. The cache decides how fast something appears, not whether
      * the server is asked.
      */
-    fun loadOnDeck(posterSize: IntSize) {
-        val sizeChanged = requestedPosterSize != posterSize
+    fun loadOnDeck(posterSize: IntSize, heroImages: PlexHeroImageSizes? = null) {
+        val heroSizeChanged = requestedHeroImages != heroImages
+        val sizeChanged = requestedPosterSize != posterSize || heroSizeChanged
+        if (heroSizeChanged) {
+            // The cached logo URLs were built for the old pixel size, so they are asked for again
+            // at the new one.
+            _heroLogos.value = emptyMap()
+            requestedHeroLogoKeys.clear()
+            _heroCasts.value = emptyMap()
+            requestedHeroCastKeys.clear()
+        }
         requestedPosterSize = posterSize
+        requestedHeroImages = heroImages
 
         if (sizeChanged) {
             _uiState.value = PlexOnDeckCache.read(posterSize)
@@ -227,9 +258,88 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
         refreshRequests.trySend(Unit)
     }
 
+    /**
+     * Asks Plex for the clear logo of one item (the show, for an episode) and keeps it for the
+     * hero. Each key is asked for once, including when the server has no logo for it, so moving
+     * across a row does not repeat requests that already came back empty.
+     */
+    fun requestHeroLogo(logoKey: String) {
+        val sizes = requestedHeroImages ?: return
+        if (logoKey.isBlank() || !requestedHeroLogoKeys.add(logoKey)) return
+        viewModelScope.launch {
+            val token = store.accountToken()
+            val serverUrl = store.serverUrl()
+            if (token == null || serverUrl == null) {
+                // Not linked yet: let a later focus ask again rather than pinning the fallback.
+                requestedHeroLogoKeys.remove(logoKey)
+                return@launch
+            }
+            try {
+                val url = withContext(Dispatchers.IO) {
+                    api.showTitleArt(
+                        serverUrl = serverUrl,
+                        accountToken = token,
+                        showRatingKey = logoKey,
+                        widthPx = sizes.logoWidthPx,
+                        heightPx = sizes.logoHeightPx,
+                        // The Plex hero shows only the logo the server marks selected; an
+                        // unselected alternative leaves the plain title in its place.
+                        selectedOnly = true
+                    )
+                }
+                // A null url is the server's answer that it has no selected logo: record it so
+                // the hero draws the text title and the item is not asked for again.
+                _heroLogos.value = _heroLogos.value + (logoKey to url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                requestedHeroLogoKeys.remove(logoKey)
+                Log.w(LOG_TAG, "Hero logo failed for $logoKey: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Asks Plex for one episode's full cast list and keeps it for the hero. Each episode is asked
+     * for once, including when the request comes back empty, so moving across a row does not
+     * repeat it.
+     */
+    fun requestHeroCast(itemRatingKey: String) {
+        if (itemRatingKey.isBlank() || !requestedHeroCastKeys.add(itemRatingKey)) return
+        viewModelScope.launch {
+            val token = store.accountToken()
+            val serverUrl = store.serverUrl()
+            if (token == null || serverUrl == null) {
+                requestedHeroCastKeys.remove(itemRatingKey)
+                return@launch
+            }
+            try {
+                val cast = withContext(Dispatchers.IO) {
+                    api.episodeCast(
+                        serverUrl = serverUrl,
+                        accountToken = token,
+                        ratingKey = itemRatingKey
+                    )
+                }
+                if (cast != null) {
+                    _heroCasts.value = _heroCasts.value + (itemRatingKey to cast)
+                } else {
+                    // The request did not answer with a cast: allow a later focus to retry.
+                    requestedHeroCastKeys.remove(itemRatingKey)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                requestedHeroCastKeys.remove(itemRatingKey)
+                Log.w(LOG_TAG, "Hero cast failed for $itemRatingKey: ${e.message}")
+            }
+        }
+    }
+
     private suspend fun performRefresh() {
         val posterSize = requestedPosterSize ?: return
-        when (val result = withContext(Dispatchers.IO) { fetchOnDeck(posterSize) }) {
+        val heroImages = requestedHeroImages
+        when (val result = withContext(Dispatchers.IO) { fetchOnDeck(posterSize, heroImages) }) {
             is LoadResult.Authorised -> {
                 PlexOnDeckCache.write(result.shelves, posterSize)
                 // The copy on screen now matches the server, so the socket's stale mark is spent.
@@ -285,7 +395,10 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /** Runs on [Dispatchers.IO]: the Ktor body parse, the URL building and the logging all happen here. */
-    private suspend fun fetchOnDeck(posterSize: IntSize): LoadResult {
+    private suspend fun fetchOnDeck(
+        posterSize: IntSize,
+        heroImages: PlexHeroImageSizes?
+    ): LoadResult {
         val token = store.accountToken() ?: return LoadResult.NotAuthorised
         return try {
             var serverUrl = store.serverUrl()
@@ -307,7 +420,8 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
                 accountToken = token,
                 posterWidthPx = posterSize.width,
                 posterHeightPx = posterSize.height,
-                limit = CONTINUE_WATCHING_ITEM_LIMIT
+                limit = CONTINUE_WATCHING_ITEM_LIMIT,
+                heroImages = heroImages
             )
             Log.d(LOG_TAG, "Loaded ${items.size} Continue Watching items")
 
@@ -325,7 +439,8 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
                             type = PLEX_ITEM_TYPE_EPISODE,
                             limit = SHELF_ITEM_LIMIT,
                             posterWidthPx = posterSize.width,
-                            posterHeightPx = posterSize.height
+                            posterHeightPx = posterSize.height,
+                            heroImages = heroImages
                         )
                     }.orEmpty()
                 }
@@ -338,7 +453,8 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
                             type = PLEX_ITEM_TYPE_MOVIE,
                             limit = SHELF_ITEM_LIMIT,
                             posterWidthPx = posterSize.width,
-                            posterHeightPx = posterSize.height
+                            posterHeightPx = posterSize.height,
+                            heroImages = heroImages
                         )
                     }.orEmpty()
                 }

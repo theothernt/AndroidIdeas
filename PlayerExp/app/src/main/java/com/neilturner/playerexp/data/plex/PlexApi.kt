@@ -113,6 +113,128 @@ data class PlexMediaContainerResponse(
 
 private const val EPISODE_TYPE = "episode"
 
+/** One tag in a metadata list, such as a genre or a cast member. */
+@Serializable
+data class PlexTag(val tag: String? = null)
+
+/**
+ * The four corner colours Plex draws its UltraBlur backdrop from, each as an RRGGBB hex string.
+ * List responses carry them beside the card fields, so the hero's backdrop can be drawn in the
+ * item's own colours as soon as it takes focus.
+ */
+@Serializable
+data class PlexUltraBlurColors(
+    val topLeft: String? = null,
+    val topRight: String? = null,
+    val bottomRight: String? = null,
+    val bottomLeft: String? = null
+)
+
+/**
+ * What the home hero shows for an item: its logo or title, the facts under it, its summary and
+ * cast, and the wide backdrop behind it.
+ *
+ * The list endpoints carry these beside the card fields, so the hero can be drawn the moment a card
+ * takes focus without another request. The logo is the exception: a listing may leave it to the
+ * clear-logo endpoint, so [logoKey] names the item (the show, for an episode) to ask for it when
+ * [logoUrl] is null.
+ */
+@Immutable
+data class PlexHeroInfo(
+    val isEpisode: Boolean = false,
+    val title: String? = null,
+    val episodeTitle: String? = null,
+    val summary: String? = null,
+    val year: Int? = null,
+    val duration: Long? = null,
+    val genres: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val contentRating: String? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val airDate: String? = null,
+    val artUrl: String? = null,
+    val logoUrl: String? = null,
+    val logoKey: String? = null,
+    val ultraBlurColors: PlexUltraBlurColors? = null,
+    /**
+     * Set for an episode whose listing stopped at three cast names. Plex's own home hubs give an
+     * episode its full cast for the shelf and the hero shows the first four, so the item's full
+     * record is asked for on focus to fill the fourth place.
+     */
+    val castKey: String? = null
+)
+
+/** Pixel sizes the hero's artwork is requested at, so Plex resizes it to the screen it fills. */
+@Immutable
+data class PlexHeroImageSizes(
+    val artWidthPx: Int,
+    val artHeightPx: Int,
+    val logoWidthPx: Int,
+    val logoHeightPx: Int
+)
+
+/** Plex shows at most four cast names on the hero line. */
+private const val MAX_HERO_CAST = 4
+
+/**
+ * The age rating as Plex's own hero writes it: the server stores some ratings with a country
+ * prefix ("ie/15A", "gb/12"), while the badge shows only the rating itself ("15A", "12").
+ */
+internal fun plexContentRatingLabel(raw: String?): String? =
+    raw?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Builds the hero for one listed item, with artwork URLs only when the screen asked for them. */
+private fun buildPlexHero(
+    serverUrl: String,
+    accountToken: String,
+    sizes: PlexHeroImageSizes?,
+    isEpisode: Boolean,
+    title: String?,
+    episodeTitle: String?,
+    summary: String?,
+    year: Int?,
+    duration: Long?,
+    genres: List<PlexTag>?,
+    roles: List<PlexTag>?,
+    contentRating: String?,
+    seasonNumber: Int?,
+    episodeNumber: Int?,
+    airDate: String?,
+    artPath: String?,
+    logoPath: String?,
+    logoKey: String?,
+    ratingKey: String?,
+    ultraBlurColors: PlexUltraBlurColors?
+): PlexHeroInfo {
+    val cast = roles.orEmpty().mapNotNull { it.tag?.takeIf(String::isNotBlank) }.take(MAX_HERO_CAST)
+    val artUrl = if (sizes != null && !artPath.isNullOrBlank()) {
+        PlexImageUrl.build(serverUrl, accountToken, artPath, sizes.artWidthPx, sizes.artHeightPx)
+    } else null
+    val logoUrl = if (sizes != null && !logoPath.isNullOrBlank()) {
+        PlexImageUrl.build(serverUrl, accountToken, logoPath, sizes.logoWidthPx, sizes.logoHeightPx)
+    } else null
+    return PlexHeroInfo(
+        isEpisode = isEpisode,
+        title = title?.takeIf { it.isNotBlank() },
+        episodeTitle = episodeTitle?.takeIf { it.isNotBlank() },
+        summary = summary?.takeIf { it.isNotBlank() },
+        year = year,
+        duration = duration?.takeIf { it > 0L },
+        genres = genres.orEmpty().mapNotNull { it.tag?.takeIf(String::isNotBlank) },
+        cast = cast,
+        contentRating = plexContentRatingLabel(contentRating),
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
+        airDate = airDate?.takeIf { it.isNotBlank() },
+        artUrl = artUrl,
+        logoUrl = logoUrl,
+        logoKey = logoKey,
+        ultraBlurColors = ultraBlurColors,
+        castKey = if (isEpisode && cast.size >= MAX_HERO_CAST - 1) ratingKey else null
+    )
+}
+
 /** One Continue Watching item. [thumb] is an absolute URL the UI can load directly. */
 @Immutable
 data class OnDeckItem(
@@ -122,7 +244,9 @@ data class OnDeckItem(
     val thumb: String,
     val viewOffset: Long,
     val duration: Long,
-    val type: String?
+    val type: String?,
+    /** Hero text and artwork, filled only when the caller asked for hero image sizes. */
+    val hero: PlexHeroInfo? = null
 ) {
     val progressFraction: Float
         get() = if (duration > 0L) (viewOffset.toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -150,6 +274,7 @@ data class PlexEpisodeMetadata(
     val title: String? = null,
     val grandparentTitle: String? = null,
     val grandparentKey: String? = null,
+    val grandparentRatingKey: String? = null,
     val parentIndex: Int? = null,
     val index: Int? = null,
     val thumb: String? = null,
@@ -160,6 +285,19 @@ data class PlexEpisodeMetadata(
      * position playback should open at. Absent on an unwatched item.
      */
     val viewOffset: Long? = null,
+    // Hero fields. Plex returns them in list responses beside the card fields.
+    val summary: String? = null,
+    val year: Int? = null,
+    val duration: Long? = null,
+    val contentRating: String? = null,
+    val originallyAvailableAt: String? = null,
+    val art: String? = null,
+    val grandparentArt: String? = null,
+    val clearLogo: String? = null,
+    val grandparentClearLogo: String? = null,
+    @SerialName("UltraBlurColors") val ultraBlurColors: PlexUltraBlurColors? = null,
+    @SerialName("Genre") val genre: List<PlexTag>? = null,
+    @SerialName("Role") val role: List<PlexTag>? = null,
     @SerialName("UserState") val userState: PlexItemUserState? = null,
     @SerialName("Media") val media: List<PlexMediaItem>? = null
 )
@@ -185,8 +323,24 @@ private data class PlexOnDeckMetadata(
     val grandparentTitle: String? = null,
     val parentThumb: String? = null,
     val grandparentThumb: String? = null,
+    val grandparentKey: String? = null,
+    val grandparentRatingKey: String? = null,
+    val parentIndex: Int? = null,
+    val index: Int? = null,
     val viewOffset: Long? = null,
     val duration: Long? = null,
+    // Hero fields. Plex returns them in list responses beside the card fields.
+    val summary: String? = null,
+    val year: Int? = null,
+    val contentRating: String? = null,
+    val originallyAvailableAt: String? = null,
+    val art: String? = null,
+    val grandparentArt: String? = null,
+    val clearLogo: String? = null,
+    val grandparentClearLogo: String? = null,
+    @SerialName("UltraBlurColors") val ultraBlurColors: PlexUltraBlurColors? = null,
+    @SerialName("Genre") val genre: List<PlexTag>? = null,
+    @SerialName("Role") val role: List<PlexTag>? = null,
     @SerialName("UserState") val userState: PlexItemUserState? = null
 )
 
@@ -536,6 +690,21 @@ private data class PlaybackDecisionResult(
 )
 
 @Serializable
+private data class PlexItemRolesResponse(
+    @SerialName("MediaContainer") val mediaContainer: PlexItemRolesContainer? = null
+)
+
+@Serializable
+private data class PlexItemRolesContainer(
+    @SerialName("Metadata") val metadata: List<PlexItemRoles>? = null
+)
+
+@Serializable
+private data class PlexItemRoles(
+    @SerialName("Role") val role: List<PlexTag>? = null
+)
+
+@Serializable
 internal data class PlexClearLogosResponse(
     @SerialName("MediaContainer") val mediaContainer: PlexClearLogosContainer? = null
 )
@@ -561,11 +730,16 @@ internal data class PlexClearLogoPhoto(
 
 /**
  * Which logo a listing points at: the one Plex flagged as selected, or the first on offer where
- * the server has no selection. Null for an empty listing, which is how a server with no logo for
+ * the server has no selection. With [selectedOnly] there is no fallback to the first on offer:
+ * an item whose logos are all unselected has no chosen logo, which is what the Plex home hero
+ * shows as a plain text title. Null for an empty listing, which is how a server with no logo for
  * the item at all answers.
  */
-internal fun chosenClearLogo(photos: List<PlexClearLogoPhoto>): PlexClearLogoPhoto? =
-    photos.firstOrNull { it.selected == true } ?: photos.firstOrNull()
+internal fun chosenClearLogo(
+    photos: List<PlexClearLogoPhoto>,
+    selectedOnly: Boolean = false
+): PlexClearLogoPhoto? =
+    photos.firstOrNull { it.selected == true } ?: if (selectedOnly) null else photos.firstOrNull()
 
 /**
  * The image to fetch for that logo: its own artwork where Plex gives one, the already-resized copy
@@ -673,7 +847,8 @@ class PlexApi(private val clientIdentifier: String) {
         accountToken: String,
         posterWidthPx: Int,
         posterHeightPx: Int,
-        limit: Int
+        limit: Int,
+        heroImages: PlexHeroImageSizes? = null
     ): List<OnDeckItem> {
         val response = apiCall("On Deck") { client.get("${serverUrl.trimEnd('/')}/library/onDeck") {
             // Plex's own clients cap the row in the request rather than trimming it after the fact,
@@ -694,6 +869,30 @@ class PlexApi(private val clientIdentifier: String) {
             // their own thumb is only a still frame. The show poster is what Plex's own clients
             // lead with, so it wins here too.
             val posterPath = item.grandparentThumb ?: item.parentThumb ?: item.thumb
+            val isEpisode = item.type == EPISODE_TYPE
+            val showKey = plexRatingKey(item.grandparentRatingKey) ?: plexRatingKey(item.grandparentKey)
+            val hero = buildPlexHero(
+                serverUrl = serverUrl,
+                accountToken = accountToken,
+                sizes = heroImages,
+                isEpisode = isEpisode,
+                title = if (isEpisode) item.grandparentTitle else item.title,
+                episodeTitle = if (isEpisode) item.title else null,
+                summary = item.summary,
+                year = item.year,
+                duration = item.userState?.duration ?: item.duration,
+                genres = item.genre,
+                roles = item.role,
+                contentRating = item.contentRating,
+                seasonNumber = item.parentIndex,
+                episodeNumber = item.index,
+                airDate = item.originallyAvailableAt,
+                artPath = if (isEpisode) item.grandparentArt ?: item.art else item.art,
+                logoPath = if (isEpisode) item.grandparentClearLogo ?: item.clearLogo else item.clearLogo,
+                logoKey = if (isEpisode) showKey else plexRatingKey(ratingKey),
+                ratingKey = ratingKey,
+                ultraBlurColors = item.ultraBlurColors
+            )
             OnDeckItem(
                 ratingKey = ratingKey,
                 title = item.title,
@@ -703,7 +902,8 @@ class PlexApi(private val clientIdentifier: String) {
                     .orEmpty(),
                 viewOffset = item.userState?.viewOffset ?: item.viewOffset ?: 0L,
                 duration = item.userState?.duration ?: item.duration ?: 0L,
-                type = item.type
+                type = item.type,
+                hero = hero
             ).also { onDeckItem ->
                 Log.d(
                     API_LOG_TAG,
@@ -769,7 +969,8 @@ class PlexApi(private val clientIdentifier: String) {
         type: Int?,
         limit: Int,
         posterWidthPx: Int,
-        posterHeightPx: Int
+        posterHeightPx: Int,
+        heroImages: PlexHeroImageSizes? = null
     ): List<PlexLibraryItem> {
         val response = apiCall("Recently added") {
             client.get("${serverUrl.trimEnd('/')}/library/sections/${sectionKey.trimStart('/')}/recentlyAdded") {
@@ -787,6 +988,30 @@ class PlexApi(private val clientIdentifier: String) {
             } else {
                 item.thumb ?: item.grandparentThumb
             } ?: return@mapNotNull null
+            val isEpisode = type == PLEX_ITEM_TYPE_EPISODE
+            val showKey = plexRatingKey(item.grandparentRatingKey) ?: plexRatingKey(item.grandparentKey)
+            val hero = buildPlexHero(
+                serverUrl = serverUrl,
+                accountToken = accountToken,
+                sizes = heroImages,
+                isEpisode = isEpisode,
+                title = if (isEpisode) item.grandparentTitle else item.title,
+                episodeTitle = if (isEpisode) item.title else null,
+                summary = item.summary,
+                year = item.year,
+                duration = item.duration,
+                genres = item.genre,
+                roles = item.role,
+                contentRating = item.contentRating,
+                seasonNumber = item.parentIndex,
+                episodeNumber = item.index,
+                airDate = item.originallyAvailableAt,
+                artPath = if (isEpisode) item.grandparentArt ?: item.art else item.art,
+                logoPath = if (isEpisode) item.grandparentClearLogo ?: item.clearLogo else item.clearLogo,
+                logoKey = if (isEpisode) showKey else plexRatingKey(ratingKey),
+                ratingKey = ratingKey,
+                ultraBlurColors = item.ultraBlurColors
+            )
             PlexLibraryItem(
                 ratingKey = ratingKey,
                 title = listOfNotNull(item.grandparentTitle, item.title)
@@ -797,8 +1022,9 @@ class PlexApi(private val clientIdentifier: String) {
                 // Episodes open their show's detail page; movies have no parent show to navigate to.
                 // Plex sends grandparentKey as a full `/library/metadata/{key}` path here, so it is
                 // reduced to a bare rating key the show screen can build its own URL from.
-                showRatingKey = if (type == PLEX_ITEM_TYPE_EPISODE) plexRatingKey(item.grandparentKey) else null,
-                showTitle = if (type == PLEX_ITEM_TYPE_EPISODE) item.grandparentTitle else null
+                showRatingKey = if (isEpisode) showKey else null,
+                showTitle = if (isEpisode) item.grandparentTitle else null,
+                hero = hero
             )
         }
         Log.d(API_LOG_TAG, "Recently added in $sectionKey (type=$type): ${items.size} of ${response.mediaContainer?.totalSize ?: items.size}")
@@ -897,14 +1123,17 @@ class PlexApi(private val clientIdentifier: String) {
      *
      * Decoration only, so a server that has no such endpoint — anything older than the artwork
      * system that added it — costs nothing: the call is attempted, and answering with a 404 page
-     * falls back to the plain text title the hero had before.
+     * falls back to the plain text title the hero had before. With [selectedOnly] only the logo
+     * Plex marks selected is accepted; the home hero keeps the plain text title for an item whose
+     * logos are all unselected, the way the Plex app does.
      */
     suspend fun showTitleArt(
         serverUrl: String,
         accountToken: String,
         showRatingKey: String,
         widthPx: Int,
-        heightPx: Int
+        heightPx: Int,
+        selectedOnly: Boolean = false
     ): String? {
         val key = plexRatingKey(showRatingKey)
         if (key == null) {
@@ -922,7 +1151,7 @@ class PlexApi(private val clientIdentifier: String) {
             val photos = plexJson.decodeFromString<PlexClearLogosResponse>(response.bodyAsText())
                 .mediaContainer?.metadata.orEmpty()
             Log.d(API_LOG_TAG, "Clear logos: ${photos.size} for show $key")
-            chosenClearLogo(photos)
+            chosenClearLogo(photos, selectedOnly)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -940,6 +1169,40 @@ class PlexApi(private val clientIdentifier: String) {
             "Clear logos: show $key uses ${chosen?.provider} art (selected=${chosen?.selected == true})"
         )
         return PlexImageUrl.build(serverUrl, accountToken, imagePath, widthPx, heightPx)
+    }
+
+    /**
+     * The full cast list of one item, in the order Plex stores it.
+     *
+     * A shelf listing stops its Role list at three names, while Plex's own home hubs give an
+     * episode its whole cast and the hero shows the first four. Called for an episode whose
+     * listing stopped at three names so the fourth name is the one Plex shows, not the one the
+     * list cut off.
+     */
+    suspend fun episodeCast(
+        serverUrl: String,
+        accountToken: String,
+        ratingKey: String
+    ): List<String>? {
+        val key = plexRatingKey(ratingKey) ?: return null
+        val url = "${serverUrl.trimEnd('/')}/library/metadata/$key"
+        return try {
+            val response = apiCall("Item cast") {
+                client.get(url) {
+                    plexHeaders(accountToken)
+                }
+            }
+            val roles = plexJson.decodeFromString<PlexItemRolesResponse>(response.bodyAsText())
+                .mediaContainer?.metadata.orEmpty().firstOrNull()?.role.orEmpty()
+                .mapNotNull { it.tag?.takeIf(String::isNotBlank) }
+            Log.d(API_LOG_TAG, "Item cast: ${roles.size} roles for $key")
+            roles.take(MAX_HERO_CAST).takeIf { it.isNotEmpty() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(API_LOG_TAG, "Item cast failed for $key: ${e.message}")
+            null
+        }
     }
 
 /**

@@ -52,10 +52,13 @@ fun PlexOnDeckScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val posterSize = rememberPosterSize()
+    // The same load feeds the home-motion screen through the shared cache, which draws the hero
+    // from these, so every refresh asks for them and the cached shelves never come back without.
+    val heroImages = rememberHeroImageSizes()
 
-    // Keyed on the size so a resolution change re-asks Plex for posters at the new size.
-    LaunchedEffect(posterSize) {
-        viewModel.loadOnDeck(posterSize.pixels)
+    // Keyed on the sizes so a resolution change re-asks Plex for artwork at the new size.
+    LaunchedEffect(posterSize, heroImages) {
+        viewModel.loadOnDeck(posterSize.pixels, heroImages)
     }
 
     // One box rather than a column wrapping one: the screen holds a single screenful of state, so
