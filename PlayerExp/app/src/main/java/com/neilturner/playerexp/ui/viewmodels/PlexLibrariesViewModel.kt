@@ -162,7 +162,7 @@ class PlexLibrariesViewModel(application: Application) : AndroidViewModel(applic
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Failed to load libraries: ${e.message}", e)
             LoadResult.Failed(
-                getApplication<Application>().getString(R.string.plex_on_deck_error, e.message.orEmpty())
+                getApplication<Application>().getString(R.string.plex_libraries_error, e.message.orEmpty())
             )
         }
     }
