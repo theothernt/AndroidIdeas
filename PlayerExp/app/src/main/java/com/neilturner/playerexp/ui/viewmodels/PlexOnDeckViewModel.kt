@@ -267,34 +267,48 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
         val sizes = requestedHeroImages ?: return
         if (logoKey.isBlank() || !requestedHeroLogoKeys.add(logoKey)) return
         viewModelScope.launch {
-            val token = store.accountToken()
-            val serverUrl = store.serverUrl()
-            if (token == null || serverUrl == null) {
-                // Not linked yet: let a later focus ask again rather than pinning the fallback.
-                requestedHeroLogoKeys.remove(logoKey)
-                return@launch
-            }
-            try {
-                val url = withContext(Dispatchers.IO) {
-                    api.showTitleArt(
-                        serverUrl = serverUrl,
-                        accountToken = token,
-                        showRatingKey = logoKey,
-                        widthPx = sizes.logoWidthPx,
-                        heightPx = sizes.logoHeightPx,
-                        // The Plex hero shows only the logo the server marks selected; an
-                        // unselected alternative leaves the plain title in its place.
-                        selectedOnly = true
-                    )
+            // The account store decrypts on every read, so it is opened off the main thread: a
+            // focus move starts these requests next to the animation and must not stall it.
+            val outcome: Result<String?>? = withContext(Dispatchers.IO) {
+                val token = store.accountToken()
+                val serverUrl = store.serverUrl()
+                if (token == null || serverUrl == null) {
+                    null
+                } else {
+                    try {
+                        Result.success(
+                            api.showTitleArt(
+                                serverUrl = serverUrl,
+                                accountToken = token,
+                                showRatingKey = logoKey,
+                                widthPx = sizes.logoWidthPx,
+                                heightPx = sizes.logoHeightPx,
+                                // The Plex hero shows only the logo the server marks selected;
+                                // an unselected alternative leaves the plain title in its place.
+                                selectedOnly = true
+                            )
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
                 }
-                // A null url is the server's answer that it has no selected logo: record it so
-                // the hero draws the text title and the item is not asked for again.
-                _heroLogos.value = _heroLogos.value + (logoKey to url)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                requestedHeroLogoKeys.remove(logoKey)
-                Log.w(LOG_TAG, "Hero logo failed for $logoKey: ${e.message}")
+            }
+            when {
+                outcome == null -> {
+                    // Not linked yet: let a later focus ask again rather than pinning the fallback.
+                    requestedHeroLogoKeys.remove(logoKey)
+                }
+                outcome.isSuccess -> {
+                    // A null url is the server's answer that it has no selected logo: record it so
+                    // the hero draws the text title and the item is not asked for again.
+                    _heroLogos.value = _heroLogos.value + (logoKey to outcome.getOrNull())
+                }
+                else -> {
+                    requestedHeroLogoKeys.remove(logoKey)
+                    Log.w(LOG_TAG, "Hero logo failed for $logoKey: ${outcome.exceptionOrNull()?.message}")
+                }
             }
         }
     }
@@ -307,31 +321,34 @@ class PlexOnDeckViewModel(application: Application) : AndroidViewModel(applicati
     fun requestHeroCast(itemRatingKey: String) {
         if (itemRatingKey.isBlank() || !requestedHeroCastKeys.add(itemRatingKey)) return
         viewModelScope.launch {
-            val token = store.accountToken()
-            val serverUrl = store.serverUrl()
-            if (token == null || serverUrl == null) {
-                requestedHeroCastKeys.remove(itemRatingKey)
-                return@launch
-            }
-            try {
-                val cast = withContext(Dispatchers.IO) {
-                    api.episodeCast(
-                        serverUrl = serverUrl,
-                        accountToken = token,
-                        ratingKey = itemRatingKey
-                    )
-                }
-                if (cast != null) {
-                    _heroCasts.value = _heroCasts.value + (itemRatingKey to cast)
-                } else {
-                    // The request did not answer with a cast: allow a later focus to retry.
-                    requestedHeroCastKeys.remove(itemRatingKey)
+            // Off the main thread for the same reason as the logo request: the account store
+            // decrypts on read and the focus animation is already running.
+            val cast: List<String>? = try {
+                withContext(Dispatchers.IO) {
+                    val token = store.accountToken()
+                    val serverUrl = store.serverUrl()
+                    if (token == null || serverUrl == null) {
+                        null
+                    } else {
+                        api.episodeCast(
+                            serverUrl = serverUrl,
+                            accountToken = token,
+                            ratingKey = itemRatingKey
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                requestedHeroCastKeys.remove(itemRatingKey)
                 Log.w(LOG_TAG, "Hero cast failed for $itemRatingKey: ${e.message}")
+                requestedHeroCastKeys.remove(itemRatingKey)
+                return@launch
+            }
+            if (cast != null) {
+                _heroCasts.value = _heroCasts.value + (itemRatingKey to cast)
+            } else {
+                // The request did not answer with a cast: allow a later focus to retry.
+                requestedHeroCastKeys.remove(itemRatingKey)
             }
         }
     }

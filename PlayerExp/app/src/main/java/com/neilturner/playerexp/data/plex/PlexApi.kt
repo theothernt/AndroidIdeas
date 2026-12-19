@@ -165,7 +165,11 @@ data class PlexHeroInfo(
     val castKey: String? = null
 )
 
-/** Pixel sizes the hero's artwork is requested at, so Plex resizes it to the screen it fills. */
+/**
+ * Pixel sizes the hero's artwork is requested at, so Plex resizes it to the size the hero draws:
+ * the wide artwork is drawn in the sharp layer at two thirds of the screen, and the logo is
+ * fetched in a box the shape of its slot, the widest a logo can be by the tallest it can be.
+ */
 @Immutable
 data class PlexHeroImageSizes(
     val artWidthPx: Int,

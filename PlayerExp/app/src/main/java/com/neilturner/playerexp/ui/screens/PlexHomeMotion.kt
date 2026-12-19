@@ -26,9 +26,10 @@ import kotlin.math.roundToLong
  * watermark fade took 919 ms after a 747 ms pause.
  *
  * Those measured values are the base timings below. [durationScale] shortens all of them together,
- * so the whole transition keeps its proportions when it is tuned.
+ * so the whole transition keeps its proportions when it is tuned; by default they are kept as
+ * measured.
  */
-const val DEFAULT_DURATION_SCALE = 0.7f
+const val DEFAULT_DURATION_SCALE = 1.0f
 
 @Immutable
 data class PlexHomeMotionSpec(
@@ -39,8 +40,8 @@ data class PlexHomeMotionSpec(
     /** How much further than one pitch the departing row goes before it has faded out. */
     val departingExtraTravel: Dp = DEPARTING_EXTRA_TRAVEL,
     /**
-     * How much of the measured timing the transition keeps. The one value to change to make the
-     * up/down move faster or slower: 0.7 is 30% faster, 1.0 is the measured Plex timing.
+     * How much of the measured timing the transition keeps. 1.0 is the measured Plex timing and
+     * the default; lower values make the up/down move faster.
      */
     val durationScale: Float = DEFAULT_DURATION_SCALE
 ) {

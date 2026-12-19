@@ -1,6 +1,7 @@
 package com.neilturner.playerexp.ui.screens
 
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +29,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -43,9 +46,11 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
@@ -74,11 +79,17 @@ import com.neilturner.playerexp.ui.viewmodels.PlexOnDeckShelves
 import com.neilturner.playerexp.ui.viewmodels.PlexOnDeckUiState
 import com.neilturner.playerexp.ui.viewmodels.PlexOnDeckViewModel
 import coil3.compose.AsyncImage
+import coil3.imageLoader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -154,9 +165,10 @@ fun PlexHomeMotionScreen(
 }
 
 /**
- * The pixel sizes the home hero draws at: the wide artwork in a full-screen box (the sharp layer
- * draws it at two thirds of that, and the blurred fallback at full size), and the logo is fetched
- * in a box the shape of its slot, the widest a logo can be by the tallest it can be.
+ * The pixel sizes the home hero draws at: the wide artwork in the sharp layer, two thirds of the
+ * screen in each direction, and the logo in a box the shape of its slot, the widest a logo can be
+ * by the tallest it can be. Plex resizes both to the box asked for, so neither is fetched larger
+ * than the hero draws it.
  */
 @Composable
 fun rememberHeroImageSizes(): PlexHeroImageSizes {
@@ -165,8 +177,8 @@ fun rememberHeroImageSizes(): PlexHeroImageSizes {
     return remember(configuration.screenWidthDp, configuration.screenHeightDp, density) {
         fun pixels(dp: Dp): Int = with(density) { dp.roundToPx() }
         PlexHeroImageSizes(
-            artWidthPx = pixels(configuration.screenWidthDp.dp),
-            artHeightPx = pixels(configuration.screenHeightDp.dp),
+            artWidthPx = (pixels(configuration.screenWidthDp.dp) * HERO_ART_SHARP_FRACTION).roundToInt(),
+            artHeightPx = (pixels(configuration.screenHeightDp.dp) * HERO_ART_SHARP_FRACTION).roundToInt(),
             logoWidthPx = pixels(HERO_LOGO_MAX_WIDTH),
             logoHeightPx = pixels(HERO_TITLE_SLOT_HEIGHT)
         )
@@ -191,7 +203,11 @@ private fun MotionHome(
     var focusedItem by remember { mutableStateOf<MotionItem?>(null) }
     var currentHero by remember { mutableStateOf<MotionItem?>(null) }
     var previousHero by remember { mutableStateOf<MotionItem?>(null) }
-    val heroArtSize = rememberHeroArtSize()
+    var heroShelfIndex by remember(shelves.size) { mutableIntStateOf(-1) }
+    // The sharp artwork decodes at the same two-thirds-screen box the hero image request asks
+    // Plex for, so nothing is fetched larger than it is drawn.
+    val heroArtSize = remember(heroImages) { IntSize(heroImages.artWidthPx, heroImages.artHeightPx) }
+    val context = LocalContext.current
 
     // The slots and animations a row reads while drawing. They live in stable objects so a focus
     // move changes what the rows draw without recomposing the rows or the cards inside them.
@@ -224,13 +240,27 @@ private fun MotionHome(
     }
 
     // The hero's text and picture crossfade to the newly focused item together, the way Plex's do.
-    LaunchedEffect(focusedItem?.ratingKey) {
+    // A press along the row that holds the hero waits 500ms first, so moving through the cards does
+    // not flash every item's picture and logo on the way past; a press to another row changes the
+    // hero at once, with the row transition. The departing hero is dropped once the crossfade ends
+    // so only the one on screen is drawn and kept in memory.
+    LaunchedEffect(focusedItem?.ratingKey, activeIndex) {
         val item = focusedItem ?: return@LaunchedEffect
-        if (item.ratingKey == currentHero?.ratingKey) return@LaunchedEffect
+        if (item.ratingKey == currentHero?.ratingKey) {
+            // The same item can sit on two rows: the hero stays, but this row now holds it, so the
+            // next press along this row must wait out the delay again.
+            heroShelfIndex = activeIndex
+            return@LaunchedEffect
+        }
+        if (currentHero != null && activeIndex == heroShelfIndex) {
+            delay(HERO_FOCUS_DELAY_MILLIS)
+        }
         motion.heroFade.snapTo(0f)
         previousHero = currentHero
         currentHero = item
+        heroShelfIndex = activeIndex
         motion.heroFade.animateTo(1f, tween(spec.heroCrossfadeMillis))
+        previousHero = null
     }
 
     // A logo that the shelf listing did not carry, and the fourth cast name of an episode whose
@@ -241,6 +271,60 @@ private fun MotionHome(
         val hero = item.hero ?: return@LaunchedEffect
         if (hero.logoUrl == null) hero.logoKey?.let(onHeroLogoNeeded)
         hero.castKey?.let(onHeroCastNeeded)
+    }
+
+    // Warm the focused item's artwork and logo while the row waits out its delay, so the switch
+    // brings in pictures that are already loaded rather than a blank that fills in afterwards.
+    // The requests come from the same builder the hero uses, so they hit the same Coil memory
+    // cache entry. Each one is disposed when focus moves on: a card passed over on the way along
+    // a row never shows its hero, and its decode must not run on this small device.
+    val focusedHeroArtUrl = focusedItem?.hero?.artUrl
+    val focusedHeroArtRequest = if (focusedHeroArtUrl != null) {
+        rememberPosterRequest(
+            url = focusedHeroArtUrl,
+            posterSize = heroArtSize,
+            transformation = HeroArtFade
+        )
+    } else {
+        null
+    }
+    LaunchedEffect(focusedHeroArtRequest) {
+        val request = focusedHeroArtRequest ?: return@LaunchedEffect
+        val prefetch = context.imageLoader.enqueue(request)
+        try {
+            awaitCancellation()
+        } finally {
+            prefetch.dispose()
+        }
+    }
+    // Build the focused item's gradient bitmap off the main thread: while a row waits out its
+    // delay, and while the next frame is being scheduled on a row change, so the hero does not
+    // compute it on the frame it is first composed on.
+    val focusedBlurColors = focusedItem?.hero?.ultraBlurColors?.toHeroBlurColors()
+    LaunchedEffect(focusedBlurColors) {
+        val colors = focusedBlurColors ?: return@LaunchedEffect
+        withContext(Dispatchers.Default) { heroUltraBlurBitmap(colors) }
+    }
+    val focusedLogoPixels = rememberHeroLogoPixels(
+        heroImages = heroImages,
+        isEpisode = focusedItem?.hero?.isEpisode == true
+    )
+    val focusedHeroLogoUrl = focusedItem?.let { item ->
+        item.hero?.let { hero -> hero.logoUrl ?: hero.logoKey?.let { heroLogos[it] } }
+    }
+    val focusedHeroLogoRequest = if (focusedHeroLogoUrl != null) {
+        rememberPosterRequest(url = focusedHeroLogoUrl, posterSize = focusedLogoPixels)
+    } else {
+        null
+    }
+    LaunchedEffect(focusedHeroLogoRequest) {
+        val request = focusedHeroLogoRequest ?: return@LaunchedEffect
+        val prefetch = context.imageLoader.enqueue(request)
+        try {
+            awaitCancellation()
+        } finally {
+            prefetch.dispose()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -292,6 +376,18 @@ private fun MotionShelfRow(
                 val depart = motion.depart.value
                 translationY = spec.shelfOffsetDp(fromSlot, toSlot, travel, depart).dp.toPx()
                 alpha = spec.shelfAlpha(fromSlot, toSlot, travel, depart)
+                // Fade the heading and the cards in place instead of through an offscreen buffer
+                // the size of the whole row, which was the largest layer the transition drew.
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+            .drawWithContent {
+                // Rows outside the transition are fully transparent. Skipping their content
+                // keeps two hidden rows of posters out of every frame of a scroll or a move
+                // between rows.
+                val fromSlot = shelfIndex - placement.fromIndex
+                val toSlot = shelfIndex - placement.toIndex
+                val alpha = spec.shelfAlpha(fromSlot, toSlot, motion.travel.value, motion.depart.value)
+                if (alpha > 0f) drawContent()
             }
     ) {
         Text(
@@ -334,8 +430,14 @@ private fun MotionShelfRow(
  * The focused item's backdrop, the way the Plex app draws it: a full-screen UltraBlur gradient
  * built from the item's four corner colours, with the wide artwork laid over it at two thirds of
  * the screen, pinned to the top-right corner and fading out toward its left and bottom edges.
- * The departing item stays underneath and fades out as the new one fades in. An item with no wide
- * artwork falls back to its poster, blurred, with the dark gradient over its text side.
+ * An item with no wide artwork falls back to its poster, blurred, with the dark gradient over its
+ * text side.
+ *
+ * Each layer is keyed on what it draws rather than on the item: two episodes of one show share
+ * their artwork (and their gradient, when the colours match), so moving between them leaves the
+ * backdrop on screen untouched. When it does change, the two gradients are blended into one
+ * bitmap drawn over the whole screen, the old artwork fades out over the first half of the fade
+ * and the new one fades in over the second half, so no frame draws more than one artwork.
  */
 @Composable
 private fun HeroBackdrop(
@@ -347,13 +449,98 @@ private fun HeroBackdrop(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            // The gradient or blurred artwork covers the whole screen, so the surface colour is
+            // only painted until the first hero arrives: painting it under every frame was a
+            // second full-screen fill for nothing.
+            .then(
+                if (previous == null && current == null) {
+                    Modifier.background(MaterialTheme.colorScheme.surface)
+                } else {
+                    Modifier
+                }
+            )
     ) {
-        previous?.let { item -> HeroBackdropLayer(item, artSize) { 1f - fade.value } }
-        current?.let { item -> HeroBackdropLayer(item, artSize) { fade.value } }
+        val previousColors = previous?.heroGradientColors()
+        val currentColors = current?.heroGradientColors()
+        if (previous != null && previousColors != null && currentColors != null) {
+            // Both heroes draw an UltraBlur gradient: the two are blended into one opaque
+            // full-screen bitmap per frame, which is the largest GPU saving of the crossfade.
+            key(previousColors, currentColors) {
+                HeroGradientBackdrop(previousColors, currentColors, fade)
+            }
+        } else {
+            val previousIdentity = previous?.heroBackdropIdentity()
+            val currentIdentity = current?.heroBackdropIdentity()
+            val sameBackdrop = previousIdentity != null && previousIdentity == currentIdentity
+            val backdropLayers = buildList {
+                if (previous != null && previousIdentity != null && !sameBackdrop) {
+                    add(previous to previousIdentity)
+                }
+                if (current != null && currentIdentity != null) {
+                    add(current to currentIdentity)
+                }
+            }
+            backdropLayers.forEach { (item, identity) ->
+                key(identity) {
+                    HeroBackdropLayer(
+                        item = item,
+                        artSize = artSize,
+                        alpha = {
+                            when {
+                                // Identical backdrop: it stays on screen as it is, with no fade.
+                                sameBackdrop -> 1f
+                                // The arriving backdrop is painted over the departing one at full
+                                // strength, so the blend stays at the true mix of the two.
+                                identity == currentIdentity -> fade.value
+                                else -> 1f
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // The sharp artwork is keyed on its URL, not on the item: moving between two episodes
+        // of one show keeps the composed, loaded picture and its full opacity with no fade at
+        // all. When the artwork differs, the old picture fades out over the first half of the
+        // fade and the new one fades in over the second half, so only one of them is ever drawn
+        // at a time and the crossfade pays for one artwork blit per frame, not two.
+        val previousArtUrl = previous?.heroArtUrl()
+        val currentArtUrl = current?.heroArtUrl()
+        val sameArt = previousArtUrl != null && previousArtUrl == currentArtUrl
+        val artLayers = buildList {
+            if (!sameArt) {
+                previousArtUrl?.let { add(it to HeroArtRole.Departing) }
+            }
+            currentArtUrl?.let { url ->
+                add(
+                    url to when {
+                        sameArt -> HeroArtRole.Same
+                        previousArtUrl != null -> HeroArtRole.Arriving
+                        else -> HeroArtRole.Entering
+                    }
+                )
+            }
+        }
+        artLayers.forEach { (url, role) ->
+            key(url) {
+                HeroSharpArt(
+                    url = url,
+                    size = artSize,
+                    alpha = { heroArtAlpha(role, fade.value) }
+                )
+            }
+        }
     }
 }
 
+/**
+ * One item's backdrop base: its UltraBlur gradient, or the blurred artwork that stands in for the
+ * gradient when the server sends no corner colours, or the blurred poster when the item has no
+ * wide artwork. Its opacity is applied to each draw rather than to a layer around the whole box,
+ * so a crossfade between two backdrops does not need two full-screen offscreen buffers on every
+ * frame.
+ */
 @Composable
 private fun HeroBackdropLayer(
     item: MotionItem,
@@ -361,47 +548,196 @@ private fun HeroBackdropLayer(
     alpha: () -> Float
 ) {
     val hero = item.hero
-    val artUrl = hero?.artUrl
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { this.alpha = alpha() }
-    ) {
-        if (artUrl.isNullOrBlank()) {
-            HeroBlurredArt(url = item.thumb, size = artSize)
+    val artUrl = heroArtUrl(hero)
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (hero == null || artUrl == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(HERO_ART_SCRIM)
-            )
+                    .graphicsLayer {
+                        this.alpha = alpha()
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }
+            ) {
+                HeroBlurredArt(url = item.thumb, size = artSize)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(HERO_ART_SCRIM)
+                )
+            }
         } else {
-            val blurColors = hero.ultraBlurColors?.toHeroBlurColors()
+            val blurColors = item.heroGradientColors()
             if (blurColors != null) {
                 val blurBitmap = remember(blurColors) { heroUltraBlurBitmap(blurColors) }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .drawBehind {
-                            drawImage(
-                                image = blurBitmap,
-                                dstOffset = IntOffset.Zero,
-                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                                filterQuality = FilterQuality.Low
-                            )
-                        }
+                        .drawBehind { drawBackdrop(blurBitmap, size, alpha()) }
                 )
             } else {
                 // Older servers send no corner colours: blurred artwork stands in for the gradient.
-                HeroBlurredArt(url = artUrl, size = artSize)
+                HeroBlurredArt(url = artUrl, size = artSize, alpha = alpha)
             }
-            HeroSharpArt(url = artUrl, size = artSize)
         }
+    }
+}
+
+/**
+ * The backdrop gradient for the hero, crossfading two UltraBlur gradients as one opaque bitmap.
+ *
+ * The two small gradients are mixed into one bitmap on the CPU each frame and drawn once, so the
+ * GPU does one plain full-screen blit rather than two layered alpha-blended ones. Where the
+ * colours are the same, as for two episodes of one show, the one bitmap is drawn unchanged.
+ */
+@Composable
+private fun HeroGradientBackdrop(
+    previousColors: HeroBlurColors,
+    currentColors: HeroBlurColors,
+    fade: Animatable<Float, AnimationVector1D>
+) {
+    if (previousColors == currentColors) {
+        // Two episodes of one show: the gradient stays on screen as it is.
+        val image = remember(currentColors) { heroUltraBlurBitmap(currentColors) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind { drawBackdrop(image, size) }
+        )
+    } else {
+        val blend = remember(previousColors, currentColors) {
+            HeroGradientBlend(
+                from = heroBlurImage(previousColors).pixels,
+                to = heroBlurImage(currentColors).pixels
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind { drawBackdrop(blend.imageAt(fade.value), size) }
+        )
+    }
+}
+
+/** Draws a backdrop bitmap over the whole screen; an opaque one replaces what is under it. */
+private fun DrawScope.drawBackdrop(image: ImageBitmap, size: Size, alpha: Float = 1f) {
+    drawImage(
+        image = image,
+        dstOffset = IntOffset.Zero,
+        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+        alpha = alpha,
+        filterQuality = FilterQuality.Low,
+        blendMode = if (alpha >= 1f) BlendMode.Src else BlendMode.SrcOver
+    )
+}
+
+/**
+ * Mixes two cached UltraBlur gradients into one opaque bitmap for the hero crossfade. A step is a
+ * few tens of thousands of integer operations, small next to the full-screen layer the GPU no
+ * longer has to draw and blend; each step gets a new bitmap, so the frame being drawn can never
+ * share pixels with the next one.
+ */
+private class HeroGradientBlend(private val from: IntArray, private val to: IntArray) {
+    private val pixels = IntArray(from.size)
+    private var lastWeight = -1
+    private var lastImage: ImageBitmap? = null
+
+    fun imageAt(fraction: Float): ImageBitmap {
+        val weight = heroGradientWeight(fraction)
+        lastImage?.let { if (weight == lastWeight) return it }
+        blendHeroGradient(from, to, weight, pixels)
+        val image = Bitmap.createBitmap(
+            pixels,
+            HERO_BLUR_BITMAP_WIDTH,
+            HERO_BLUR_BITMAP_HEIGHT,
+            Bitmap.Config.ARGB_8888
+        ).asImageBitmap()
+        lastWeight = weight
+        lastImage = image
+        return image
+    }
+}
+
+/** How far a fade fraction has moved from the old gradient to the new one, on a 0..256 scale. */
+internal fun heroGradientWeight(fraction: Float): Int =
+    (fraction.coerceIn(0f, 1f) * 256f).roundToInt()
+
+/** Mixes [from] toward [to] by [weight] (0..256) into [out], keeping every pixel opaque. */
+internal fun blendHeroGradient(from: IntArray, to: IntArray, weight: Int, out: IntArray) {
+    val inverse = 256 - weight
+    for (i in from.indices) {
+        val a = from[i]
+        val b = to[i]
+        out[i] = (0xFF shl 24) or
+            ((((a ushr 16 and 0xFF) * inverse + (b ushr 16 and 0xFF) * weight) ushr 8) shl 16) or
+            ((((a ushr 8 and 0xFF) * inverse + (b ushr 8 and 0xFF) * weight) ushr 8) shl 8) or
+            (((a and 0xFF) * inverse + (b and 0xFF) * weight) ushr 8)
+    }
+}
+
+/** The part one picture plays in the hero artwork fade. */
+internal enum class HeroArtRole {
+    /** Both items share the picture: it stays on screen as it is. */
+    Same,
+    /** The picture of the item losing focus: it fades out over the first half of the fade. */
+    Departing,
+    /** The new picture beside a departing one: it fades in over the second half of the fade. */
+    Arriving,
+    /** The only picture on screen: it fades in across the whole fade. */
+    Entering
+}
+
+/**
+ * How opaque the artwork is part-way through the hero fade. Departing and arriving pictures never
+ * show together: the departing one is gone by halfway and the arriving one starts there, so a
+ * frame draws one picture, not two.
+ */
+internal fun heroArtAlpha(role: HeroArtRole, fade: Float): Float {
+    val f = fade.coerceIn(0f, 1f)
+    return when (role) {
+        HeroArtRole.Same -> 1f
+        HeroArtRole.Departing -> (1f - 2f * f).coerceAtLeast(0f)
+        HeroArtRole.Arriving -> (2f * f - 1f).coerceAtLeast(0f)
+        HeroArtRole.Entering -> f
+    }
+}
+
+/** The item's wide artwork, when it has one. */
+private fun MotionItem.heroArtUrl(): String? = heroArtUrl(hero)
+
+private fun heroArtUrl(hero: PlexHeroInfo?): String? =
+    hero?.artUrl?.takeIf { it.isNotBlank() }
+
+/** The item's UltraBlur gradient colours, when it draws artwork with a gradient behind it. */
+private fun MotionItem.heroGradientColors(): HeroBlurColors? {
+    val hero = hero ?: return null
+    if (heroArtUrl(hero) == null) return null
+    return hero.ultraBlurColors?.toHeroBlurColors()
+}
+
+/**
+ * What an item's gradient layer draws: the wide artwork and its UltraBlur colours, or the blurred
+ * poster when the item has no wide artwork. Episodes of one show share it, which is how the
+ * backdrop tells an episode change within a show from a change of show.
+ */
+private data class HeroBackdropIdentity(
+    val artUrl: String?,
+    val blurColors: PlexUltraBlurColors?,
+    val posterThumb: String?
+)
+
+private fun MotionItem.heroBackdropIdentity(): HeroBackdropIdentity {
+    val artUrl = heroArtUrl()
+    return if (artUrl != null) {
+        HeroBackdropIdentity(artUrl = artUrl, blurColors = hero?.ultraBlurColors, posterThumb = null)
+    } else {
+        HeroBackdropIdentity(artUrl = null, blurColors = null, posterThumb = thumb)
     }
 }
 
 /** The blurred full-screen picture used when there is no UltraBlur gradient to draw. */
 @Composable
-private fun HeroBlurredArt(url: String, size: IntSize) {
+private fun HeroBlurredArt(url: String, size: IntSize, alpha: () -> Float = { 1f }) {
     if (url.isBlank()) return
     var loaded by remember(url) { mutableStateOf(false) }
     val loadAlpha by animateFloatAsState(
@@ -409,38 +745,56 @@ private fun HeroBlurredArt(url: String, size: IntSize) {
         animationSpec = tween(HERO_ART_LOAD_FADE_MILLIS),
         label = "heroArtLoad"
     )
+    // The picture is blurred, so a half-size decode reads the same stretched over the screen
+    // and has a quarter of the pixels to blur and hold.
+    val requestSize = remember(size) {
+        IntSize(max(1, size.width / 2), max(1, size.height / 2))
+    }
     AsyncImage(
         model = rememberPosterRequest(
             url = url,
-            posterSize = size,
+            posterSize = requestSize,
             transformation = HeroArtBlur
         ),
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = loadAlpha },
+            .graphicsLayer {
+                this.alpha = alpha() * loadAlpha
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            },
         onSuccess = { loaded = true }
     )
 }
 
 /**
  * The sharp wide artwork: two thirds of the screen in each direction, pinned to the top-right
- * corner, with the soft mask Plex fades it into the gradient with. The mask is the product of a
- * horizontal ramp (clear at the left edge, full from four fifths across) and a vertical ramp
- * (full at the top, clear at the bottom), applied with DstIn inside an offscreen layer.
+ * corner, with the soft mask Plex fades it into the gradient baked into the bitmap's alpha by
+ * [HeroArtFade] as Coil decodes it. Drawing the masked bitmap is one image blit per frame.
  */
 @Composable
-private fun HeroSharpArt(url: String, size: IntSize) {
+private fun HeroSharpArt(url: String, size: IntSize, alpha: () -> Float) {
     var loaded by remember(url) { mutableStateOf(false) }
     val loadAlpha by animateFloatAsState(
         targetValue = if (loaded) 1f else 0f,
         animationSpec = tween(HERO_ART_LOAD_FADE_MILLIS),
         label = "heroArtLoad"
     )
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithContent {
+                // The half of the fade this picture is not part of draws nothing at all.
+                if (alpha() * loadAlpha > 0f) drawContent()
+            }
+    ) {
         AsyncImage(
-            model = rememberPosterRequest(url = url, posterSize = size),
+            model = rememberPosterRequest(
+                url = url,
+                posterSize = size,
+                transformation = HeroArtFade
+            ),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -448,13 +802,8 @@ private fun HeroSharpArt(url: String, size: IntSize) {
                 .fillMaxWidth(HERO_ART_SHARP_FRACTION)
                 .fillMaxHeight(HERO_ART_SHARP_FRACTION)
                 .graphicsLayer {
-                    alpha = loadAlpha
-                    compositingStrategy = CompositingStrategy.Offscreen
-                }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(brush = HERO_ART_HORIZONTAL_MASK, blendMode = BlendMode.DstIn)
-                    drawRect(brush = HERO_ART_VERTICAL_MASK, blendMode = BlendMode.DstIn)
+                    this.alpha = alpha() * loadAlpha
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
                 },
             onSuccess = { loaded = true }
         )
@@ -467,45 +816,73 @@ private fun HeroSharpArt(url: String, size: IntSize) {
  * out to 1.25 screen widths and heights, which is what the Plex app's backdrop measures as on a
  * 1920x1080 screen. The gradient is smooth, so it is baked into a small bitmap once per item and
  * stretched over the screen rather than shaded per pixel on every frame.
+ *
+ * The falloff is read from a lookup table rather than computed with pow for every pixel, and the
+ * bitmaps are kept in a small cache, so a new hero adds only a few milliseconds to the frame it
+ * arrives on and returning to an item costs no work at all. Each entry also keeps its pixels, so
+ * two gradients can be mixed into one for the crossfade without reading the bitmap back.
  */
-private fun heroUltraBlurBitmap(
-    colors: HeroBlurColors,
-    widthPx: Int = HERO_BLUR_BITMAP_WIDTH,
-    heightPx: Int = HERO_BLUR_BITMAP_HEIGHT
-): ImageBitmap {
+private fun heroUltraBlurBitmap(colors: HeroBlurColors): ImageBitmap = heroBlurImage(colors).image
+
+private fun heroBlurImage(colors: HeroBlurColors): HeroBlurImage {
+    heroBlurBitmapCache.get(colors)?.let { return it }
+    val widthPx = HERO_BLUR_BITMAP_WIDTH
+    val heightPx = HERO_BLUR_BITMAP_HEIGHT
     val corners = listOf(
-        Triple(0f, 0f, colors.topLeft),
-        Triple(1f, 0f, colors.topRight),
-        Triple(1f, 1f, colors.bottomRight),
-        Triple(0f, 1f, colors.bottomLeft)
+        floatArrayOf(0f, 0f, colors.topLeft.red, colors.topLeft.green, colors.topLeft.blue),
+        floatArrayOf(1f, 0f, colors.topRight.red, colors.topRight.green, colors.topRight.blue),
+        floatArrayOf(1f, 1f, colors.bottomRight.red, colors.bottomRight.green, colors.bottomRight.blue),
+        floatArrayOf(0f, 1f, colors.bottomLeft.red, colors.bottomLeft.green, colors.bottomLeft.blue)
     )
-    val pixels = IntArray(widthPx * heightPx)
-    for (y in 0 until heightPx) {
-        val fy = (y + 0.5f) / heightPx
+    val weightLut = FloatArray(HERO_BLUR_WEIGHT_LUT_SIZE + 1) { i ->
+        (1f - i.toFloat() / HERO_BLUR_WEIGHT_LUT_SIZE).pow(HERO_BLUR_EXPONENT)
+    }
+    val invRadius = 1f / HERO_BLUR_RADIUS_FRACTION
+    val xTerms = Array(corners.size) { FloatArray(widthPx) }
+    val yTerms = Array(corners.size) { FloatArray(heightPx) }
+    corners.forEachIndexed { k, corner ->
         for (x in 0 until widthPx) {
-            val fx = (x + 0.5f) / widthPx
+            val dx = ((x + 0.5f) / widthPx - corner[0]) * invRadius
+            xTerms[k][x] = dx * dx
+        }
+        for (y in 0 until heightPx) {
+            val dy = ((y + 0.5f) / heightPx - corner[1]) * invRadius
+            yTerms[k][y] = dy * dy
+        }
+    }
+    val pixels = IntArray(widthPx * heightPx)
+    var index = 0
+    for (y in 0 until heightPx) {
+        for (x in 0 until widthPx) {
             var red = 0f
             var green = 0f
             var blue = 0f
-            for ((cx, cy, colour) in corners) {
-                val dx = (fx - cx) / HERO_BLUR_RADIUS_FRACTION
-                val dy = (fy - cy) / HERO_BLUR_RADIUS_FRACTION
-                val d = sqrt(dx * dx + dy * dy)
-                if (d < 1f) {
-                    val weight = (1f - d).pow(HERO_BLUR_EXPONENT)
-                    red += weight * colour.red
-                    green += weight * colour.green
-                    blue += weight * colour.blue
+            for (k in corners.indices) {
+                val d2 = xTerms[k][x] + yTerms[k][y]
+                if (d2 < 1f) {
+                    val weightIndex = (sqrt(d2) * HERO_BLUR_WEIGHT_LUT_SIZE).roundToInt()
+                        .coerceIn(0, HERO_BLUR_WEIGHT_LUT_SIZE)
+                    val weight = weightLut[weightIndex]
+                    val corner = corners[k]
+                    red += weight * corner[2]
+                    green += weight * corner[3]
+                    blue += weight * corner[4]
                 }
             }
-            pixels[y * widthPx + x] = (0xFF shl 24) or
+            pixels[index++] = (0xFF shl 24) or
                 ((red.coerceIn(0f, 1f) * 255f).roundToInt() shl 16) or
                 ((green.coerceIn(0f, 1f) * 255f).roundToInt() shl 8) or
                 (blue.coerceIn(0f, 1f) * 255f).roundToInt()
         }
     }
-    return Bitmap.createBitmap(pixels, widthPx, heightPx, Bitmap.Config.ARGB_8888).asImageBitmap()
+    val image = Bitmap.createBitmap(pixels, widthPx, heightPx, Bitmap.Config.ARGB_8888).asImageBitmap()
+    val blurred = HeroBlurImage(image, pixels)
+    heroBlurBitmapCache.put(colors, blurred)
+    return blurred
 }
+
+/** One baked gradient: the bitmap the GPU draws, and the pixels a crossfade mixes. */
+private class HeroBlurImage(val image: ImageBitmap, val pixels: IntArray)
 
 @Immutable
 private data class HeroBlurColors(
@@ -531,23 +908,13 @@ private fun PlexUltraBlurColors.toHeroBlurColors(): HeroBlurColors? {
     )
 }
 
-@Composable
-private fun rememberHeroArtSize(): IntSize {
-    val configuration = LocalConfiguration.current
-    val density = LocalDensity.current
-    return remember(configuration.screenWidthDp, configuration.screenHeightDp, density) {
-        IntSize(
-            with(density) { configuration.screenWidthDp.dp.roundToPx() },
-            with(density) { configuration.screenHeightDp.dp.roundToPx() }
-        )
-    }
-}
-
 /**
- * The hero's text block, crossfading from the item that was focused to the one that is.
+ * The hero's logo and text, crossfading from the item that was focused to the one that is.
  *
- * The two blocks are stacked and their alpha is read only while drawing, so the fade moves the
- * text without recomposing it on every frame.
+ * The text blocks are stacked and their alpha is read only while drawing, so the fade moves the
+ * text without recomposing it on every frame. The logo is keyed on what it draws instead: episodes
+ * of one show share the show's logo, so moving between them leaves it on screen untouched while
+ * only the episode title, facts and summary crossfade.
  */
 @Composable
 private fun HeroText(
@@ -559,23 +926,45 @@ private fun HeroText(
     heroImages: PlexHeroImageSizes
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        previous?.let { item ->
-            HeroBlock(
-                item = item,
-                heroLogos = heroLogos,
-                heroCasts = heroCasts,
-                heroImages = heroImages,
-                modifier = Modifier.graphicsLayer { alpha = 1f - fade.value }
-            )
+        // Keyed like the backdrop so the departing text block keeps its composition and layout
+        // through the fade and only the new item's block is built.
+        val items = listOfNotNull(previous, current)
+        items.forEach { item ->
+            key(item.ratingKey) {
+                HeroBlock(
+                    item = item,
+                    heroCasts = heroCasts,
+                    alpha = { if (item.ratingKey == current?.ratingKey) fade.value else 1f - fade.value }
+                )
+            }
         }
-        current?.let { item ->
-            HeroBlock(
-                item = item,
-                heroLogos = heroLogos,
-                heroCasts = heroCasts,
-                heroImages = heroImages,
-                modifier = Modifier.graphicsLayer { alpha = fade.value }
-            )
+
+        val movieLogoPixels = rememberHeroLogoPixels(heroImages, isEpisode = false)
+        val episodeLogoPixels = rememberHeroLogoPixels(heroImages, isEpisode = true)
+        val previousLogo = previous?.let {
+            heroLogoContent(it, heroLogos, movieLogoPixels, episodeLogoPixels)
+        }
+        val currentLogo = current?.let {
+            heroLogoContent(it, heroLogos, movieLogoPixels, episodeLogoPixels)
+        }
+        val sameLogo = previousLogo != null && previousLogo == currentLogo
+        val logoLayers = buildList {
+            if (previousLogo != null && !sameLogo) add(previousLogo)
+            if (currentLogo != null) add(currentLogo)
+        }
+        logoLayers.forEach { logo ->
+            key(logo) {
+                HeroLogoLayer(
+                    logo = logo,
+                    alpha = {
+                        when {
+                            sameLogo -> 1f
+                            logo == currentLogo -> fade.value
+                            else -> 1f - fade.value
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -592,15 +981,15 @@ private fun HeroText(
  *  - the summary starts at 177 dp, two lines at most, with the cast line right under it.
  *
  * The facts line and the summary keep their places even when the item has nothing to put in them,
- * so a one-line summary or an episode without a date does not move the rest of the block.
+ * so a one-line summary or an episode without a date does not move the rest of the block. The
+ * logo is drawn by [HeroText] in its own layer, above this block.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun HeroBlock(
     item: MotionItem,
-    heroLogos: Map<String, String?>,
     heroCasts: Map<String, List<String>>,
-    heroImages: PlexHeroImageSizes,
+    alpha: () -> Float,
     modifier: Modifier = Modifier
 ) {
     val hero = item.hero
@@ -612,7 +1001,11 @@ private fun HeroBlock(
                 modifier = Modifier
                     .offset(x = HERO_START_PADDING, y = HERO_TITLE_TOP)
                     .height(HERO_TITLE_SLOT_HEIGHT)
-                    .widthIn(max = HERO_LOGO_MAX_WIDTH),
+                    .widthIn(max = HERO_LOGO_MAX_WIDTH)
+                    .graphicsLayer {
+                        this.alpha = alpha()
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    },
                 contentAlignment = Alignment.BottomStart
             ) {
                 Text(
@@ -628,85 +1021,137 @@ private fun HeroBlock(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        HeroTitleBlock(hero, item, heroLogos, heroImages)
-        HeroMetaRow(hero)
-        HeroSummaryAndCast(hero, castOverride = heroCasts[item.ratingKey])
+        if (hero.isEpisode) {
+            EpisodeTitleBlock(hero, alpha)
+        }
+        HeroMetaRow(hero, alpha)
+        HeroSummaryAndCast(hero, castOverride = heroCasts[item.ratingKey], alpha = alpha)
     }
 }
 
 /**
- * The logo where the server keeps one, and the plain text title where it does not.
- *
- * A movie's logo is bottom-aligned in the title slot and can use its full 80 dp. An episode shows
- * the show's logo in the top 50 dp of the slot, with the episode's own title under it, so a logo
- * that is smaller than its slot keeps the episode title on the same line as every other episode.
- * While an episode's logo is still being fetched the top of the slot stays empty; a show with no
- * selected logo draws its title there on one line, which fits the 50 dp slot without running
- * into the episode title.
+ * The episode title under the show's logo. The logo takes the top 50 dp of the title slot,
+ * followed by a 9 dp gap, so the episode title starts 123 dp from the top.
  */
 @Composable
-private fun HeroTitleBlock(
-    hero: PlexHeroInfo,
+private fun EpisodeTitleBlock(hero: PlexHeroInfo, alpha: () -> Float) {
+    Box(
+        modifier = Modifier
+            .offset(
+                x = HERO_START_PADDING,
+                y = HERO_TITLE_TOP + HERO_EPISODE_LOGO_SLOT_HEIGHT + HERO_LOGO_TO_EPISODE_GAP
+            )
+            .widthIn(max = HERO_LOGO_MAX_WIDTH)
+            .graphicsLayer {
+                this.alpha = alpha()
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+    ) {
+        EpisodeTitleText(hero.episodeTitle.orEmpty())
+    }
+}
+
+/**
+ * The logo where the server keeps one, and the plain text title where it does not, in the title
+ * slot: 80 dp tall, starting 64 dp from the top and 64 dp from the left.
+ *
+ * A movie's logo is bottom-aligned in the slot and can use its full 80 dp. An episode shows the
+ * show's logo in the top 50 dp of the slot, with the episode's own title under it (drawn by
+ * [EpisodeTitleBlock]), so a logo that is smaller than its slot keeps the episode title on the
+ * same line as every other episode. While an episode's logo is still being fetched the top of the
+ * slot stays empty; a show with no selected logo draws its title there on one line, which fits
+ * the 50 dp slot without running into the episode title.
+ *
+ * The layer carries its own fade, so the hero crossfade gives a layer only to the area the logo
+ * draws in rather than to the whole screen.
+ */
+@Composable
+private fun HeroLogoLayer(logo: HeroLogo, alpha: () -> Float) {
+    val slotHeight = if (logo.isEpisode) HERO_EPISODE_LOGO_SLOT_HEIGHT else HERO_TITLE_SLOT_HEIGHT
+    Box(
+        modifier = Modifier
+            .offset(x = HERO_START_PADDING, y = HERO_TITLE_TOP)
+            .height(slotHeight)
+            .widthIn(max = HERO_LOGO_MAX_WIDTH)
+            .graphicsLayer {
+                this.alpha = alpha()
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            },
+        contentAlignment = if (logo.isEpisode) Alignment.TopStart else Alignment.BottomStart
+    ) {
+        when (logo) {
+            is HeroLogo.Image -> HeroLogo(
+                url = logo.url,
+                pixels = logo.pixels,
+                maxHeight = slotHeight
+            )
+            is HeroLogo.Text -> HeroFallbackText(title = logo.title, maxLines = logo.maxLines)
+        }
+    }
+}
+
+/**
+ * What the hero's title slot draws for an item: its logo at the size the slot draws it, the plain
+ * title when the server has no selected logo, or nothing while a logo asked for on focus is still
+ * on its way. Keyed by content in [HeroText], so items sharing a logo keep one layer on screen.
+ */
+private sealed interface HeroLogo {
+    val isEpisode: Boolean
+
+    data class Image(
+        val url: String,
+        val pixels: IntSize,
+        override val isEpisode: Boolean
+    ) : HeroLogo
+
+    data class Text(
+        val title: String,
+        val maxLines: Int,
+        override val isEpisode: Boolean
+    ) : HeroLogo
+}
+
+private fun heroLogoContent(
     item: MotionItem,
     heroLogos: Map<String, String?>,
-    heroImages: PlexHeroImageSizes
-) {
-    val logoUrl = hero.logoUrl ?: hero.logoKey?.let { heroLogos[it] }
-    // A logo asked for on focus stays unresolved until the view model holds the answer; a null
-    // answer means the server has no selected logo for the item.
-    val logoResolved = hero.logoKey == null || hero.logoKey in heroLogos
-    val logoPixels = remember(heroImages) {
-        IntSize(heroImages.logoWidthPx, heroImages.logoHeightPx)
+    movieLogoPixels: IntSize,
+    episodeLogoPixels: IntSize
+): HeroLogo? {
+    val hero = item.hero ?: return null
+    val logoKey = hero.logoKey
+    val logoUrl = hero.logoUrl ?: logoKey?.let { heroLogos[it] }
+    return when {
+        logoUrl != null -> HeroLogo.Image(
+            url = logoUrl,
+            pixels = if (hero.isEpisode) episodeLogoPixels else movieLogoPixels,
+            isEpisode = hero.isEpisode
+        )
+        // A logo asked for on focus stays unresolved until the view model holds the answer, and
+        // the slot stays empty so the large title style never flashes above the episode title.
+        logoKey != null && logoKey !in heroLogos -> null
+        // A null answer from the view model means the server has no selected logo for the item.
+        else -> HeroLogo.Text(
+            title = hero.title ?: item.title,
+            maxLines = if (hero.isEpisode) 1 else 2,
+            isEpisode = hero.isEpisode
+        )
     }
+}
 
-    if (hero.isEpisode) {
-        Column(
-            modifier = Modifier
-                .offset(x = HERO_START_PADDING, y = HERO_TITLE_TOP)
-                .height(HERO_TITLE_SLOT_HEIGHT)
-                .widthIn(max = HERO_LOGO_MAX_WIDTH)
-        ) {
-            Box(
-                modifier = Modifier.height(HERO_EPISODE_LOGO_SLOT_HEIGHT),
-                contentAlignment = Alignment.TopStart
-            ) {
-                when {
-                    logoUrl != null -> HeroLogo(
-                        url = logoUrl,
-                        pixels = logoPixels,
-                        maxHeight = HERO_EPISODE_LOGO_SLOT_HEIGHT
-                    )
-                    // The logo is on its way: keep the slot empty so the large title style
-                    // never flashes above the episode title.
-                    !logoResolved -> Unit
-                    // No selected logo: a single line in the title style fits the slot.
-                    else -> HeroFallbackText(
-                        title = hero.title ?: item.title,
-                        maxLines = 1
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(HERO_LOGO_TO_EPISODE_GAP))
-            EpisodeTitleText(hero.episodeTitle.orEmpty())
-        }
-    } else {
-        Box(
-            modifier = Modifier
-                .offset(x = HERO_START_PADDING, y = HERO_TITLE_TOP)
-                .height(HERO_TITLE_SLOT_HEIGHT)
-                .widthIn(max = HERO_LOGO_MAX_WIDTH),
-            contentAlignment = Alignment.BottomStart
-        ) {
-            if (logoUrl != null) {
-                HeroLogo(
-                    url = logoUrl,
-                    pixels = logoPixels,
-                    maxHeight = HERO_TITLE_SLOT_HEIGHT
-                )
-            } else {
-                HeroFallbackText(hero.title ?: item.title)
-            }
-        }
+/**
+ * The pixel box the logo is decoded at: as wide as a logo can draw by the tallest this item's
+ * logo slot draws it. Plex serves the logo at 720x160 px; an episode's 50 dp slot draws it no
+ * taller than 100 px, so decoding the same logo at that height keeps a smaller bitmap in memory.
+ */
+@Composable
+private fun rememberHeroLogoPixels(heroImages: PlexHeroImageSizes, isEpisode: Boolean): IntSize {
+    val density = LocalDensity.current
+    val episodeHeightPx = with(density) { HERO_EPISODE_LOGO_SLOT_HEIGHT.roundToPx() }
+    return remember(heroImages, isEpisode, episodeHeightPx) {
+        IntSize(
+            width = heroImages.logoWidthPx,
+            height = if (isEpisode) episodeHeightPx else heroImages.logoHeightPx
+        )
     }
 }
 
@@ -759,7 +1204,10 @@ private fun HeroLogo(
         modifier = Modifier
             .heightIn(max = maxHeight)
             .widthIn(max = HERO_LOGO_MAX_WIDTH)
-            .graphicsLayer { this.alpha = alpha },
+            .graphicsLayer {
+                this.alpha = alpha
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            },
         onSuccess = { loaded = true }
     )
 }
@@ -771,7 +1219,7 @@ private fun HeroLogo(
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun HeroMetaRow(hero: PlexHeroInfo) {
+private fun HeroMetaRow(hero: PlexHeroInfo, alpha: () -> Float) {
     val today = remember { LocalDate.now() }
     val parts = remember(hero, today) { heroMetaParts(hero, today) }
     val rating = hero.contentRating?.takeIf { it.isNotBlank() }
@@ -780,7 +1228,11 @@ private fun HeroMetaRow(hero: PlexHeroInfo) {
     Row(
         modifier = Modifier
             .offset(x = HERO_START_PADDING, y = HERO_META_TOP)
-            .height(HERO_META_ROW_HEIGHT),
+            .height(HERO_META_ROW_HEIGHT)
+            .graphicsLayer {
+                this.alpha = alpha()
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            },
         horizontalArrangement = Arrangement.spacedBy(HERO_META_GAP),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -882,7 +1334,11 @@ private fun RatingBadge(rating: String) {
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun HeroSummaryAndCast(hero: PlexHeroInfo, castOverride: List<String>? = null) {
+private fun HeroSummaryAndCast(
+    hero: PlexHeroInfo,
+    castOverride: List<String>? = null,
+    alpha: () -> Float
+) {
     val summary = hero.summary
     val cast = (castOverride ?: hero.cast).joinToString(", ")
     if (summary.isNullOrBlank() && cast.isBlank()) return
@@ -891,6 +1347,10 @@ private fun HeroSummaryAndCast(hero: PlexHeroInfo, castOverride: List<String>? =
         modifier = Modifier
             .offset(x = HERO_START_PADDING, y = HERO_SUMMARY_TOP)
             .widthIn(max = HERO_TEXT_MAX_WIDTH)
+            .graphicsLayer {
+                this.alpha = alpha()
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
     ) {
         if (!summary.isNullOrBlank()) {
             Text(
@@ -1122,32 +1582,15 @@ private const val HERO_BLUR_EXPONENT = 2.2f
 private const val HERO_BLUR_BITMAP_WIDTH = 240
 private const val HERO_BLUR_BITMAP_HEIGHT = 135
 
-/**
- * The mask the sharp artwork fades in through, measured from the Plex app's own backdrop: clear
- * at the left edge, full from about four fifths across, and full at the top, clear at the bottom.
- */
-private val HERO_ART_HORIZONTAL_MASK = Brush.horizontalGradient(
-    0f to Color.Black.copy(alpha = 0f),
-    0.06f to Color.Black.copy(alpha = 0f),
-    0.19f to Color.Black.copy(alpha = 0.11f),
-    0.31f to Color.Black.copy(alpha = 0.26f),
-    0.44f to Color.Black.copy(alpha = 0.49f),
-    0.56f to Color.Black.copy(alpha = 0.73f),
-    0.69f to Color.Black.copy(alpha = 0.92f),
-    0.82f to Color.Black.copy(alpha = 1f),
-    1f to Color.Black.copy(alpha = 1f)
-)
+/** How long focus must rest on a card in the same row before the hero changes to it. */
+private const val HERO_FOCUS_DELAY_MILLIS = 500L
 
-private val HERO_ART_VERTICAL_MASK = Brush.verticalGradient(
-    0f to Color.Black,
-    0.10f to Color.Black,
-    0.25f to Color.Black.copy(alpha = 0.97f),
-    0.42f to Color.Black.copy(alpha = 0.68f),
-    0.58f to Color.Black.copy(alpha = 0.37f),
-    0.75f to Color.Black.copy(alpha = 0.12f),
-    0.92f to Color.Black.copy(alpha = 0.02f),
-    1f to Color.Black.copy(alpha = 0f)
-)
+/** Resolution of the UltraBlur falloff lookup table, and how many gradients are cached. */
+private const val HERO_BLUR_WEIGHT_LUT_SIZE = 1024
+private const val HERO_BLUR_BITMAP_CACHE_ENTRIES = 24
+
+/** Baked UltraBlur gradients, keyed by corner colours, so revisiting an item costs no work. */
+private val heroBlurBitmapCache = LruCache<HeroBlurColors, HeroBlurImage>(HERO_BLUR_BITMAP_CACHE_ENTRIES)
 
 private const val HERO_ART_LOAD_FADE_MILLIS = 200
 private const val HERO_LOGO_FADE_MILLIS = 150

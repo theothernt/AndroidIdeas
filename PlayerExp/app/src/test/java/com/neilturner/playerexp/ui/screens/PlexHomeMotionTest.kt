@@ -87,23 +87,23 @@ class PlexHomeMotionTest {
     }
 
     @Test
-    fun `the default duration scale runs the transition 30 percent faster`() {
-        val scaled = PlexHomeMotionSpec()
-        assertEquals(213, scaled.rowTravelMillis)
-        assertEquals(112, scaled.departingMillis)
-        assertEquals(213, scaled.heroCrossfadeMillis)
-        assertEquals(523L, scaled.watermarkDelayMillis)
-        assertEquals(643, scaled.watermarkFadeMillis)
-    }
-
-    @Test
-    fun `a duration scale of one keeps the measured timing`() {
-        val measured = PlexHomeMotionSpec(durationScale = 1f)
+    fun `the default timing keeps the measured Plex timing`() {
+        val measured = PlexHomeMotionSpec()
         assertEquals(304, measured.rowTravelMillis)
         assertEquals(160, measured.departingMillis)
         assertEquals(304, measured.heroCrossfadeMillis)
         assertEquals(747L, measured.watermarkDelayMillis)
         assertEquals(919, measured.watermarkFadeMillis)
+    }
+
+    @Test
+    fun `a shorter duration scale runs the transition faster`() {
+        val scaled = PlexHomeMotionSpec(durationScale = 0.7f)
+        assertEquals(213, scaled.rowTravelMillis)
+        assertEquals(112, scaled.departingMillis)
+        assertEquals(213, scaled.heroCrossfadeMillis)
+        assertEquals(523L, scaled.watermarkDelayMillis)
+        assertEquals(643, scaled.watermarkFadeMillis)
     }
 
     @Test
