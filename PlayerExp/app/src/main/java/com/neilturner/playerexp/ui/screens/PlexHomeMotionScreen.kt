@@ -1527,7 +1527,7 @@ private val HeroCastStyle = TextStyle(
  * Where the hero text sits, in dp from the top-left of the screen. Every number comes from the
  * Plex app's own layout on a 1920x1080 TV at density 2.
  */
-private val HERO_START_PADDING = 64.dp
+private val HERO_START_PADDING = SCREEN_HORIZONTAL_PADDING
 private val HERO_TITLE_TOP = 64.dp
 private val HERO_TITLE_SLOT_HEIGHT = 80.dp
 private val HERO_EPISODE_LOGO_SLOT_HEIGHT = 50.dp

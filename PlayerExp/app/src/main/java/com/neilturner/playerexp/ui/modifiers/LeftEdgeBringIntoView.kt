@@ -12,9 +12,9 @@ import androidx.compose.ui.unit.Dp
  * Compose's default only brings a focused item far enough into view, which leaves it against
  * whichever edge it happened to run out of room at. A row using this spec parks the focused card at
  * the same place for every position, so it is always where the eye expects it and the cards still
- * to come stay in view. The inset is separate from the row's content padding, which only positions
- * the first and last cards, because a focused card that is scrolled flush against the screen edge
- * reads as jammed there.
+ * to come stay in view. It is its own parameter rather than the row's content padding, which only
+ * positions the first and last cards; poster rows pass the same inset the heading and the hero
+ * text use, so the focused card keeps the screen's left line while the row scrolls.
  *
  * Provide it to a lazy layout through [androidx.compose.foundation.gestures.LocalBringIntoViewSpec].
  * A nested layout that wants the normal behaviour can opt back in with `BringIntoViewSpec.Default`.

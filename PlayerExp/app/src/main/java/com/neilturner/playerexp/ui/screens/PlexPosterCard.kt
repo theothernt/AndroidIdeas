@@ -159,8 +159,9 @@ fun PlexPosterRow(
         LazyRow(
             modifier = modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(ROW_ITEM_SPACING),
-            // 48.dp lines the first poster up with the title; the vertical padding is headroom for
-            // the focused card, which grows by 6% and would otherwise be clipped at the top.
+            // The start padding lines the first poster up with the heading and the hero text; the
+            // vertical padding is headroom for the focused card, which grows by 6% and would
+            // otherwise be clipped at the top.
             contentPadding = PaddingValues(
                 start = SCREEN_HORIZONTAL_PADDING,
                 end = SCREEN_HORIZONTAL_PADDING,
@@ -333,8 +334,11 @@ fun StatusMessage(text: String) {
 
 const val POSTER_ASPECT_RATIO = 2f / 3f
 
-/** Shared left and right inset so the title and the first poster start on the same line. */
-val SCREEN_HORIZONTAL_PADDING = 48.dp
+/**
+ * Shared left and right inset so the hero text, the shelf headings and the first poster start on
+ * the same line, as they do in the Plex app.
+ */
+val SCREEN_HORIZONTAL_PADDING = 64.dp
 val ROW_ITEM_SPACING = 16.dp
 
 /**
@@ -346,11 +350,11 @@ val ROW_ITEM_SPACING = 16.dp
 val FOCUSED_POSTER_OVERHANG = 8.dp
 
 /**
- * Where the focused card stops when the row scrolls it. The row's own 48.dp content padding only
- * positions the first and last cards, so the focused card needs a wider inset of its own to sit
- * clear of the screen edge.
+ * Where the focused card stops when the row scrolls it: the same line as the heading and the hero
+ * text, so the row reads as one column. The card grows by 6% when focused, so its visible edge
+ * reaches a few dp left of that line, as the focused card does in the Plex app.
  */
-val FOCUSED_CARD_LEADING_INSET = 96.dp
+val FOCUSED_CARD_LEADING_INSET = SCREEN_HORIZONTAL_PADDING
 val POSTER_ROW_BOTTOM_PADDING = 16.dp
 
 /** Posters are sized relative to the screen so a shelf looks the same on any TV. */

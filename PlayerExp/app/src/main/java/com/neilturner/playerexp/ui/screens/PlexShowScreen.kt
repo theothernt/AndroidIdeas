@@ -530,7 +530,7 @@ private fun EpisodeCarousel(
         }
     }
 
-    val leftEdgeSpec = rememberLeftEdgeSpec(leadingInset = SCREEN_HORIZONTAL_PADDING)
+    val leftEdgeSpec = rememberLeftEdgeSpec(leadingInset = FOCUSED_CARD_LEADING_INSET)
     // A focused still grows: the 1.06x scale adds half its overflow past each edge, and the focus
     // border adds 3dp on each side. The trailing still is the one that lands flush against the row's
     // right edge when the user scrolls to the end, so that growth needs somewhere to land or Plex clips
